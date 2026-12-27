@@ -6,3 +6,7 @@
 
 # ZCode workspace files
 .zcode/
+
+# Scroll test harness (tests/scroll): dependencies and run artifacts
+tests/scroll/node_modules/
+tests/scroll/report/
