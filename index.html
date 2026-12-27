@@ -46,8 +46,10 @@
 
     * { box-sizing: border-box; }
 
+    /* No scroll-behavior: smooth here — every navigation scrolls explicitly.
+       With it, Firefox animates its own re-snap after a viewport resize on top
+       of the correction the page makes, and the two fight. */
     html {
-      scroll-behavior: smooth;
       scroll-snap-type: y mandatory;
       background: var(--bg);
     }
@@ -810,6 +812,64 @@
       }
     }
 
+    /* ---------- Short windows ---------- */
+
+    /* 1366x768 and 1280x720 laptops leave roughly 600–660px of viewport once
+       the browser chrome is taken into account. Scenes 4 and 6 no longer fit
+       in 100svh there and, being centred with overflow hidden, were clipped
+       top and bottom with no way to reach the rest. Tighten the vertical
+       rhythm, anchor the content below the fixed header, and let a scene that
+       still overflows scroll its own content (wheel and arrow keys scroll that
+       content first). */
+    @media (min-width: 801px) and (max-height: 700px) {
+      .scene {
+        align-items: flex-start;
+        padding-top: 88px;
+        padding-bottom: 48px;
+        overflow-y: auto;
+      }
+
+      .scene-number { margin-bottom: 14px; }
+      .eyebrow { margin-bottom: 10px; }
+      .lead { margin-top: 16px; }
+      .small-copy { margin-top: 12px; }
+      .timeline { margin-top: 14px; }
+      .timeline-item { padding: 8px 0; }
+      .tags, .cta-row { margin-top: 22px; }
+      .contacts { margin-top: 20px; }
+
+      .cards { margin-top: 18px; }
+      .card { min-height: 160px; }
+      .card-image { height: 100px; margin-bottom: 14px; }
+      .card h3 { margin-top: 16px; }
+      #scene-4 .carousel { margin-top: 18px; }
+
+      #scene-6 h2 { font-size: clamp(28px, 3vw, 36px); }
+      #scene-6 .cards { margin-top: 14px; }
+      #scene-6 .card { min-height: 112px; padding: 14px 18px; }
+      #scene-6 .card h3 { margin: 8px 0 4px; }
+      #scene-6 .card p { line-height: 1.45; }
+    }
+
+    /* Below 640px (1280x720 screens) even the compact scenes need every pixel. */
+    @media (min-width: 801px) and (max-height: 640px) {
+      .scene {
+        padding-top: 80px;
+        padding-bottom: 32px;
+      }
+
+      h2 { font-size: clamp(40px, 6vw, 72px); }
+      .scene.compact-title h2 { font-size: clamp(34px, 4vw, 54px); }
+      .lead { margin-top: 12px; font-size: clamp(16px, 1.6vw, 19px); }
+      .small-copy { font-size: 14px; line-height: 1.55; }
+      .card-image { height: 80px; margin-bottom: 12px; }
+      .card p { font-size: 12px; }
+      #scene-6 h2 { font-size: clamp(26px, 2.6vw, 32px); }
+      #scene-6 .cards { margin-top: 10px; }
+      #scene-6 .card { min-height: 100px; padding: 12px 16px; }
+      #scene-6 .card p { font-size: 12px; }
+    }
+
     /* ---------- Responsive ---------- */
 
     @media (max-width: 800px) {
@@ -881,10 +941,6 @@
     }
 
     @media (prefers-reduced-motion: reduce) {
-      html {
-        scroll-behavior: auto;
-      }
-
       .reveal {
         transition: opacity .2s ease;
         transform: none !important;
@@ -1317,14 +1373,16 @@
     document.querySelectorAll(".scene-bg").forEach(bg => {
       const src = `images/${bg.dataset.bg}_bg.png`;
       const img = new Image();
-      img.onload = () => {
+      img.src = src;
+      // Decode up front, off the main thread: otherwise the first frame of a
+      // scene waits for a 1.6-megapixel PNG to decode. Missing files reject.
+      img.decode().then(() => {
         bg.style.backgroundImage = `url("${src}")`;
         bg.classList.add("is-loaded");
         if (bg.closest(".scene") === activeScene) {
           bg.classList.add("is-visible");
         }
-      };
-      img.src = src;
+      }).catch(() => {});
     });
 
     // Scene 6: extra backgrounds images/06_<name>_bg.png (<name> = the card's
@@ -1400,7 +1458,8 @@
         if (!name) return;
         const src = `images/06_${name}_bg.png`;
         const img = new Image();
-        img.onload = () => {
+        img.src = src;
+        img.decode().then(() => {
           const layer = document.createElement("div");
           layer.className = "scene-bg-layer";
           layer.style.backgroundImage = `url("${src}")`;
@@ -1410,8 +1469,7 @@
           if (scene6Stack.classList.contains("is-visible") && scene6Current === null) {
             scene6Next();
           }
-        };
-        img.src = src;
+        }).catch(() => {});
       });
 
       scene6Cards.forEach(card => {
@@ -1544,26 +1602,104 @@
       btn.addEventListener("click", () => setLanguage(btn.dataset.lang));
     });
 
-    // Smooth-scroll to a scene. CSS scroll-snap is paused for the duration:
-    // when the smooth animation lands a fraction off the snap point, the
-    // mandatory snapping otherwise corrects it with a visible jerk.
-    let snapPauseTimer;
+    // ---- Scene navigation core ---------------------------------------------
+
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+    // The scene the page is on or animating to. Wheel and keyboard input count
+    // from here rather than from the current pixel position, so a second press
+    // in mid-flight moves on to the next scene instead of re-aiming at the
+    // same one.
+    let sceneTarget = 0;
+    // A programmatic scroll is in flight.
+    let animating = false;
+
+    // Content between an event target and the page that scrolls on its own (a
+    // scene that overflows on phones and short windows) scrolls first.
+    function innerCanScroll(target, direction) {
+      for (let el = target instanceof Element ? target : null; el && el !== document.body; el = el.parentElement) {
+        if (/auto|scroll/.test(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight + 1) {
+          const more = direction > 0 ? el.scrollTop + el.clientHeight < el.scrollHeight - 1 : el.scrollTop > 0;
+          if (more) return true;
+        }
+      }
+      return false;
+    }
+
+    // The last scene cannot reach the top of a viewport taller than 100svh.
+    function sceneTop(index) {
+      const max = document.documentElement.scrollHeight - window.innerHeight;
+      return Math.min(scenes[index].offsetTop, Math.max(0, max));
+    }
+
+    function nearestSceneIndex() {
+      const y = window.scrollY;
+      let best = 0;
+      let bestDistance = Infinity;
+      scenes.forEach((scene, i) => {
+        const distance = Math.abs(scene.offsetTop - y);
+        if (distance < bestDistance) {
+          bestDistance = distance;
+          best = i;
+        }
+      });
+      return best;
+    }
+
+    // Smooth-scroll to a scene. CSS scroll-snap is paused until the animation
+    // has ended: landing a fraction off the snap point makes the mandatory
+    // snapping correct it with a visible jerk, and no engine re-snaps if the
+    // property comes back while the page is still moving — so it is restored
+    // on `scrollend`, with a timer only as a fallback for engines without it.
+    let snapRestoreTimer;
 
     function scrollToScene(scene) {
-      const root = document.documentElement;
-      const target = Math.round(scene.getBoundingClientRect().top + window.scrollY);
-      root.style.scrollSnapType = "none";
-      window.scrollTo({ top: target, behavior: "smooth" });
-      clearTimeout(snapPauseTimer);
-      snapPauseTimer = setTimeout(() => {
-        root.style.scrollSnapType = "";
-      }, 900);
+      const index = scenes.indexOf(scene);
+      const target = sceneTop(index);
+      sceneTarget = index;
+
+      if (Math.abs(target - window.scrollY) < 1) return;
+
+      animating = true;
+      document.documentElement.style.scrollSnapType = "none";
+      window.scrollTo({ top: target, behavior: reduceMotion.matches ? "auto" : "smooth" });
+      clearTimeout(snapRestoreTimer);
+      snapRestoreTimer = setTimeout(restoreSnap, 1500);
     }
+
+    function restoreSnap() {
+      clearTimeout(snapRestoreTimer);
+      if (document.documentElement.style.scrollSnapType !== "none") return;
+      document.documentElement.style.scrollSnapType = "";
+      animating = false;
+      scheduleSettle();
+    }
+
+    window.addEventListener("scrollend", restoreSnap);
+
+    sceneTarget = nearestSceneIndex();
+    // Where the page last came to rest: a native gesture is measured from
+    // here, not from `sceneTarget` (which scrollToScene moves ahead).
+    let settledY = window.scrollY;
+    let settledIndex = sceneTarget;
+    let sceneHeight = scenes[0].offsetHeight;
 
     dots.forEach(dot => {
       dot.addEventListener("click", () => {
         const scene = document.getElementById(dot.dataset.target);
         if (scene) scrollToScene(scene);
+      });
+    });
+
+    // In-page links (the brand) scroll like the rest of the navigation: html
+    // has no scroll-behavior: smooth any more.
+    document.querySelectorAll('a[href^="#scene-"]').forEach(link => {
+      link.addEventListener("click", (event) => {
+        const scene = document.getElementById(link.getAttribute("href").slice(1));
+        if (!scene) return;
+        event.preventDefault();
+        history.replaceState(null, "", link.getAttribute("href"));
+        scrollToScene(scene);
       });
     });
 
@@ -1636,42 +1772,139 @@
     window.addEventListener("scroll", updateProgress, { passive: true });
     updateProgress();
 
+    // ---- Landing checks ------------------------------------------------------
+
+    // Scrolling the page does not control (touch, scrollbar, anchor links, tab
+    // focus) may stop between two scenes: `proximity` snapping on phones only
+    // helps when the gesture happened to end near a boundary. Once the page has
+    // been still for a moment, glide to a scene — the nearest one, or the next
+    // one over when the swipe was too short to pass the midpoint but clearly
+    // meant to move (the bias mandatory snapping gives touch drags elsewhere).
+    let settleTimer;
+    let touching = false;
+
+    function scheduleSettle() {
+      clearTimeout(settleTimer);
+      settleTimer = setTimeout(settle, 160);
+    }
+
+    function settle() {
+      if (animating || touching) return;
+      let index = nearestSceneIndex();
+      const travel = window.scrollY - settledY;
+      // a short swipe that did not pass the midpoint still moves on
+      if (index === settledIndex && Math.abs(travel) >= sceneHeight * 0.2) {
+        index = Math.max(0, Math.min(scenes.length - 1, settledIndex + Math.sign(travel)));
+      }
+      if (Math.abs(sceneTop(index) - window.scrollY) > 1) {
+        scrollToScene(scenes[index]);
+      } else {
+        sceneTarget = index;
+        settledY = window.scrollY;
+        settledIndex = index;
+      }
+    }
+
+    window.addEventListener("scroll", () => {
+      if (!animating) scheduleSettle();
+    }, { passive: true });
+
+    // A finger still on the screen may just be pausing: never snap under it.
+    window.addEventListener("touchstart", () => { touching = true; }, { passive: true });
+    ["touchend", "touchcancel"].forEach(type => window.addEventListener(type, event => {
+      touching = event.touches.length > 0;
+      // a finger lifted without a fling sends no more scroll events
+      if (!touching) scheduleSettle();
+    }, { passive: true }));
+
+    // Keep the scene the visitor is on when the viewport height changes.
+    // Browsers re-snap on their own after a layout change, to whichever scene
+    // is nearest in pixels (Firefox used to lose a scene this way), so the
+    // correction below pauses the snap just like an animated jump does. The
+    // URL bar on phones fires resize too, but 100svh scenes keep their height
+    // there, so that case is filtered out.
+    window.addEventListener("resize", () => {
+      const height = scenes[0].offsetHeight;
+      if (height === sceneHeight) return;
+      if (!animating) {
+        const top = sceneTop(sceneTarget);
+        animating = true;
+        document.documentElement.style.scrollSnapType = "none";
+        window.scrollTo({ top, behavior: "instant" });
+        // not window.scrollY: with async scrolling it still holds the old value
+        settledY = top;
+        settledIndex = sceneTarget;
+        clearTimeout(snapRestoreTimer);
+        snapRestoreTimer = setTimeout(restoreSnap, 300);
+      }
+      sceneHeight = height;
+    });
+
     const savedLang = localStorage.getItem("quantum0-lang");
     if (savedLang === "en" || savedLang === "ru") {
       setLanguage(savedLang);
     }
 
-    // Make wheel navigation land on the next/previous full scene.
-    // The native CSS scroll-snap handles the final alignment.
-    let wheelLocked = false;
-    let wheelTimer;
+    // ---- Wheel / trackpad ------------------------------------------------------
+
+    // One gesture moves the page exactly one scene. Every vertical wheel event
+    // is swallowed: letting even a few through lets trackpad momentum scroll
+    // natively on top of the animated jump and overshoot by several scenes,
+    // and native `scroll-snap-stop: always` does not stop momentum in any
+    // engine. A gesture is "events keep coming" — the lock is released shortly
+    // after the last one, never on a timer counted from the first one, because
+    // momentum keeps sending events for one to two seconds. Two events created
+    // close together belong to one stream even if a stalled frame delayed their
+    // delivery: the timer may have fired in the meantime, the stream has not
+    // ended.
+    const WHEEL_NOISE = 2;      // px, a trembling finger
+    const GESTURE_END = 180;    // ms without new events that ends a gesture
+    let wheelGesture = null;    // { dir, timer }
+    let lastGestureDir = 1;
+    let lastWheelStamp = 0;     // creation time of the previous wheel event
+
+    function wheelDelta(event) {
+      // Firefox mice on Windows and Linux report lines (deltaMode 1);
+      // trackpads and every other browser report pixels
+      if (event.deltaMode === 1) return event.deltaY * 16;
+      if (event.deltaMode === 2) return event.deltaY * window.innerHeight;
+      return event.deltaY;
+    }
 
     window.addEventListener("wheel", (event) => {
-      if (Math.abs(event.deltaY) < 8 || wheelLocked) return;
       if (warningOverlay.classList.contains("is-open")) return;
+      if (event.ctrlKey) return;                                    // pinch zoom
+      if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;  // horizontal: the carousel scrolls itself
 
-      const currentIndex = scenes.findIndex(scene => {
-        const rect = scene.getBoundingClientRect();
-        return rect.top >= -window.innerHeight * 0.45 &&
-               rect.top <= window.innerHeight * 0.45;
-      });
+      const dy = wheelDelta(event);
+      if (dy === 0) return;
+      const direction = dy > 0 ? 1 : -1;
+      if (innerCanScroll(event.target, direction)) return;          // the scene scrolls its own content first
 
-      if (currentIndex === -1) return;
+      event.preventDefault();   // from here on the page never scrolls natively
 
-      const direction = event.deltaY > 0 ? 1 : -1;
-      const nextIndex = Math.max(0, Math.min(scenes.length - 1, currentIndex + direction));
-
-      if (nextIndex !== currentIndex) {
-        event.preventDefault();
-        wheelLocked = true;
-
-        scrollToScene(scenes[nextIndex]);
-
-        clearTimeout(wheelTimer);
-        wheelTimer = setTimeout(() => {
-          wheelLocked = false;
-        }, 750);
+      const streamGap = event.timeStamp - lastWheelStamp;
+      lastWheelStamp = event.timeStamp;
+      if (!wheelGesture && streamGap > 0 && streamGap <= GESTURE_END) {
+        wheelGesture = { dir: lastGestureDir, timer: 0 };           // a stalled frame split one gesture in two
       }
+
+      if (wheelGesture) {
+        clearTimeout(wheelGesture.timer);
+        // the rest of the gesture is swallowed; reversing is honoured only
+        // once the jump has landed
+        if (direction === wheelGesture.dir || animating || Math.abs(dy) < WHEEL_NOISE) {
+          wheelGesture.timer = setTimeout(() => { wheelGesture = null; }, GESTURE_END);
+          return;
+        }
+      } else if (Math.abs(dy) < WHEEL_NOISE) {
+        return;
+      }
+
+      const next = Math.max(0, Math.min(scenes.length - 1, sceneTarget + direction));
+      lastGestureDir = direction;
+      wheelGesture = { dir: direction, timer: setTimeout(() => { wheelGesture = null; }, GESTURE_END) };
+      if (next !== sceneTarget) scrollToScene(scenes[next]);
     }, { passive: false });
 
     // External links warning modal.
@@ -1714,6 +1947,8 @@
     });
 
     // Keyboard navigation.
+    let lastKeyNav = 0;
+
     window.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
         if (warningOverlay.classList.contains("is-open")) closeWarning();
@@ -1721,6 +1956,10 @@
       }
 
       if (warningOverlay.classList.contains("is-open")) return;
+      if (event.altKey || event.ctrlKey || event.metaKey) return;   // browser shortcuts: Back, Home…
+
+      const target = event.target instanceof Element ? event.target : null;
+      if (target && target.closest("input, textarea, select, [contenteditable]")) return;
 
       if ((event.key === "ArrowLeft" || event.key === "ArrowRight") && scrollProjects) {
         event.preventDefault();
@@ -1728,21 +1967,36 @@
         return;
       }
 
-      if (["ArrowDown", "PageDown", "ArrowUp", "PageUp", " "].includes(event.key)) {
-        event.preventDefault();
+      const isHome = event.key === "Home";
+      const isEnd = event.key === "End";
+      const isUp = event.key === "ArrowUp" || event.key === "PageUp" || (event.key === " " && event.shiftKey);
+      const isDown = event.key === "ArrowDown" || event.key === "PageDown" || (event.key === " " && !event.shiftKey);
+      if (!(isHome || isEnd || isUp || isDown)) return;
+      // Space on a focused link or button activates it, as it should
+      if (event.key === " " && target && target.closest("a, button")) return;
 
-        const currentIndex = scenes.findIndex(scene => {
-          const rect = scene.getBoundingClientRect();
-          return rect.top >= -window.innerHeight * 0.45 &&
-                 rect.top <= window.innerHeight * 0.45;
-        });
+      event.preventDefault();
+      // holding a key: one scene per landed jump, and no faster than ~5 a second
+      if (event.repeat && (animating || performance.now() - lastKeyNav < 200)) return;
 
-        if (currentIndex === -1) return;
+      let next;
+      if (isHome || isEnd) {
+        next = isHome ? 0 : scenes.length - 1;
+      } else {
+        const direction = isUp ? -1 : 1;
+        const scene = scenes[sceneTarget];
+        // inside a scene that overflows (phones, short windows) the arrows read
+        // through that content before moving on
+        if ((event.key === "ArrowDown" || event.key === "ArrowUp") && innerCanScroll(scene, direction)) {
+          scene.scrollBy({ top: direction * scene.clientHeight * 0.8, behavior: reduceMotion.matches ? "auto" : "smooth" });
+          return;
+        }
+        next = Math.max(0, Math.min(scenes.length - 1, sceneTarget + direction));
+      }
 
-        const direction = event.key === "ArrowUp" || event.key === "PageUp" ? -1 : 1;
-        const nextIndex = Math.max(0, Math.min(scenes.length - 1, currentIndex + direction));
-
-        scrollToScene(scenes[nextIndex]);
+      if (next !== sceneTarget) {
+        lastKeyNav = performance.now();
+        scrollToScene(scenes[next]);
       }
     });
   </script>
