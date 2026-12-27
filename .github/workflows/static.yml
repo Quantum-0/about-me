@@ -33,11 +33,26 @@ jobs:
         uses: actions/checkout@v4
       - name: Setup Pages
         uses: actions/configure-pages@v5
+      # Packed by hand instead of actions/upload-pages-artifact, which always
+      # takes the whole path: the scroll test harness in tests/ must not be
+      # published. Same artifact format that action produces.
+      - name: Pack the site
+        run: |
+          tar \
+            --dereference --hard-dereference \
+            --directory "." \
+            -cf "$RUNNER_TEMP/artifact.tar" \
+            --exclude=.git \
+            --exclude=.github \
+            --exclude=./tests \
+            .
       - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-artifact@v4
         with:
-          # Upload entire repository
-          path: '.'
+          name: github-pages
+          path: ${{ runner.temp }}/artifact.tar
+          retention-days: 1
+          if-no-files-found: error
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
