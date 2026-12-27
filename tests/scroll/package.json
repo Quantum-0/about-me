@@ -1,0 +1,12 @@
+{
+  "name": "about-me-scroll-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node run.mjs",
+    "probes": "node probes.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.58.0"
+  }
+}

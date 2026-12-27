@@ -1,0 +1,351 @@
+// Scroll behaviour of the real page (index.html) under headless
+// Chromium / Firefox / WebKit.
+//
+//   node run.mjs                       # all browsers, all scenario groups
+//   node run.mjs chromium firefox      # subset of browsers
+//   node run.mjs --only=wheel,key      # scenario groups: wheel, key, nav, touch, layout
+//   node run.mjs --headed              # real windows instead of headless
+//   node run.mjs --json=report/run.json
+//
+// Every scenario starts from a known scene, replays one user input and then
+// watches scrollY for 3s. The verdict is in the words the users used:
+// НЕ ДВИГАЕТСЯ / НЕДОКРУЧИВАЕТСЯ / ПРОЛЕТАЕТ / МЕЖДУ СЦЕНАМИ / РИВОК НАЗАД ...
+import { chromium, firefox, webkit } from 'playwright';
+import fs from 'node:fs';
+import path from 'node:path';
+import { RECORDER, analyzeTrajectory, notchGestures, pageState, playWheel, printTable, sleep, startRecording, startServer, stopRecording, summarizeWheelLog, trackpadGesture, verdict } from './lib.mjs';
+
+const args = process.argv.slice(2);
+const BROWSERS = { chromium, firefox, webkit };
+const wanted = args.filter(a => a in BROWSERS);
+const only = args.find(a => a.startsWith('--only='))?.slice(7).split(',');
+const headed = args.includes('--headed');
+const jsonOut = args.find(a => a.startsWith('--json='))?.slice(7);
+const SETTLE_MS = 3000;
+// stand-in for scenarios that legitimately move in several hops (dots, resize)
+const MOTIONLESS = { moves: 0, reversals: 0, overshootScenes: 0, excursionScenes: 0, settleMs: 0 };
+
+const { server, url } = await startServer();
+const report = {};
+
+// ---- input helpers
+
+// Chromium: raw CDP dispatch without awaiting each round trip, so a gesture
+// keeps its 16ms cadence (page.mouse.wheel stretches it to ~25ms/event).
+let lastSendMs = 0;
+async function playWheelFast(page, cdp, steps, position) {
+  const viewport = page.viewportSize();
+  const x = position?.x ?? Math.round(viewport.width / 2);
+  const y = position?.y ?? Math.round(viewport.height / 2);
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+  const t0 = Date.now();
+  for (const step of steps) {
+    if (step.delayMs) await sleep(step.delayMs);
+    cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: step.dx || 0, deltaY: step.dy, modifiers: step.modifiers || 0 });
+  }
+  lastSendMs = Date.now() - t0;
+  await sleep(100);
+}
+
+const wheel = (steps, position) => async ({ page, cdp, browserName }) => {
+  if (browserName === 'chromium') await playWheelFast(page, cdp, steps, position);
+  else await playWheel(page, steps, position);
+};
+
+const key = (keyOrPress) => async ({ page }) => {
+  if (Array.isArray(keyOrPress)) {
+    // [key, count, gapMs]: emulates holding a key with OS auto-repeat
+    const [k, count, gap] = keyOrPress;
+    for (let i = 0; i < count; i++) {
+      await page.keyboard.down(k);
+      await sleep(gap);
+    }
+    await page.keyboard.up(k);
+  } else {
+    await page.keyboard.press(keyOrPress);
+  }
+};
+
+const holdKeyWhileWheel = (modifier, steps) => async ({ page, cdp, browserName }) => {
+  await page.keyboard.down(modifier);
+  await wheel(steps)({ page, cdp, browserName });
+  await page.keyboard.up(modifier);
+};
+
+const carouselCenter = page => page.evaluate(() => {
+  const r = document.querySelector('#scene-4 .carousel-track').getBoundingClientRect();
+  return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+});
+
+const carouselScrollLeft = page => page.evaluate(() => Math.round(document.querySelector('#scene-4 .carousel-track').scrollLeft));
+
+// Chromium only: a real finger through the compositor — touch down, move
+// `distance` px over `moveMs` (dragging slowly gives no fling, a quick
+// flick does), lift. yDistance > 0 drags the content down (previous scene).
+async function touchSwipe(page, cdp, { distance = -300, moveMs = 120, x = 195, y = 600 } = {}) {
+  const steps = Math.max(2, Math.round(moveMs / 16));
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+  for (let i = 1; i <= steps; i++) {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y + distance * i / steps }] });
+    await sleep(16);
+  }
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await sleep(50);
+}
+
+// ---- scenario runner
+
+async function withPage(browser, browserName, viewport, opts, fn) {
+  const context = await browser.newContext({
+    viewport,
+    hasTouch: opts?.hasTouch,
+    isMobile: browserName === 'chromium' ? opts?.isMobile : undefined,
+    deviceScaleFactor: opts?.dsf
+  });
+  await context.addInitScript(RECORDER);
+  const page = await context.newPage();
+  await page.goto(url);
+  await page.waitForTimeout(400);
+  const cdp = browserName === 'chromium' ? await context.newCDPSession(page) : null;
+  try {
+    return await fn({ context, page, cdp, browserName });
+  } finally {
+    await context.close();
+  }
+}
+
+// Puts the page on a scene (1-based) through the site's own navigation
+// (side dots on desktop, instant scroll on mobile) and checks it is aligned.
+async function goToScene(page, scene, mobile) {
+  if (scene > 1) {
+    if (mobile) {
+      await page.evaluate(s => window.scrollTo({ top: (s - 1) * window.innerHeight, behavior: 'instant' }), scene);
+      await page.waitForTimeout(500);
+    } else {
+      await page.click(`.side-dot[data-target="scene-${scene}"]`);
+      await page.waitForTimeout(1600);
+      // leave no focused button behind: Space on a focused control must
+      // activate it, not scroll the page
+      await page.evaluate(() => document.activeElement && document.activeElement.blur());
+    }
+  }
+  const state = await pageState(page);
+  return { ...state, sceneIndex: Math.round(state.y / state.sceneH), startOffset: state.offset };
+}
+
+async function runScenario(browser, browserName, viewport, sc, opts = {}) {
+  const result = { name: sc.name, group: sc.group };
+  try {
+    await withPage(browser, browserName, viewport, opts, async ctx => {
+      const { page } = ctx;
+      const start = await goToScene(page, sc.from ?? 1, opts.mobile);
+      await startRecording(page);
+      const extra = (await sc.act(ctx)) ?? {};
+      const inputEnd = await page.evaluate(() => performance.now());
+      await page.waitForTimeout(sc.settleMs ?? SETTLE_MS);
+      const rec = await stopRecording(page);
+      const end = await pageState(page);
+      const delta = Math.round(end.y / end.sceneH) - Math.round(start.y / start.sceneH);
+      const trajectory = analyzeTrajectory(rec.frames, inputEnd, end.sceneH);
+      const wheelLog = summarizeWheelLog(rec.wheel);
+      // when the site's handler fired, relative to the first wheel event
+      const firstWheelT = rec.wheel[0]?.t;
+      const preventedAt = rec.wheel.filter(w => w.prevented).map(w => `${Math.round(w.t - firstWheelT)}ms`);
+      const gestureMs = rec.wheel.length > 1 ? Math.round(rec.wheel.at(-1).t - firstWheelT) : 0;
+      const dts = rec.frames.slice(1).map((f, i) => f.t - rec.frames[i].t).sort((a, b) => a - b);
+      const frameDt = dts[Math.floor(dts.length / 2)]?.toFixed(1);
+      const keys = rec.key.map(k => k.key + (k.repeat ? '(r)' : ''));
+      Object.assign(result, {
+        from: Math.round(start.y / start.sceneH) + 1,
+        to: Math.round(end.y / end.sceneH) + 1,
+        delta,
+        startOffset: Math.round(start.startOffset),
+        offset: Math.round(end.offset),
+        trajectory,
+        wheel: wheelLog,
+        preventedAt,
+        gestureMs,
+        sentMs: browserName === 'chromium' ? lastSendMs : null,
+        frameDt,
+        keys: [...new Set(keys)].join(','),
+        snapOffAtEnd: end.snapOff,
+        extra
+      });
+      const [min, max] = sc.expect ?? [delta, delta];
+      result.expect = sc.expect;
+      // distance expectations, in the users' words; |delta| decides the verb
+      const shown = value => `${value > 0 ? '+' : ''}${value}`;
+      const off = expected => delta === 0 ? 'НЕ ДВИГАЕТСЯ'
+        : Math.sign(delta) !== Math.sign(expected) ? `НЕ ТУДА (${shown(delta)} вместо ${shown(expected)})`
+        : Math.abs(delta) > Math.abs(expected) ? `ПРОЛЕТАЕТ (${shown(delta)} вместо ${shown(expected)})`
+        : `НЕДОКРУЧИВАЕТСЯ (${shown(delta)} вместо ${shown(expected)})`;
+      let distanceNote = null;
+      if (min === max ? delta !== min : delta > max || delta < min) distanceNote = off(min === max ? min : delta > max ? max : min);
+      result.notes = verdict({ delta, offset: end.offset, trajectory: sc.multi ? MOTIONLESS : trajectory, snapOffAtEnd: end.snapOff, expectedDelta: null });
+      if (distanceNote) result.notes.push(distanceNote);
+      if (Math.abs(start.startOffset) > 1) result.notes.unshift(`СТАРТ НЕ ВЫРОВНЕН (${Math.round(start.startOffset)}px)`);
+    });
+  } catch (error) {
+    result.notes = ['ERROR: ' + String(error.message || error).split('\n')[0]];
+  }
+  return result;
+}
+
+// ---- scenario groups
+
+const notches = (n, gap) => notchGestures(n, gap);
+
+const desktopScenarios = (browserName) => {
+  const wheelAt = (position) => async ctx => {
+    const center = await carouselCenter(ctx.page);
+    await wheel(notches(1, 0), center)(ctx);
+  };
+  return [
+    { group: 'wheel', name: '1 notch, from scene 1', from: 1, expect: [1, 1], act: wheel(notches(1, 0)) },
+    { group: 'wheel', name: '1 notch up, from scene 4', from: 4, expect: [-1, -1], act: wheel(notches(1, 0).map(s => ({ ...s, dy: -s.dy }))) },
+    { group: 'wheel', name: '1 notch down at the last scene', from: 7, expect: [0, 0], act: wheel(notches(1, 0)) },
+    { group: 'wheel', name: '1 notch up at the first scene', from: 1, expect: [0, 0], act: wheel(notches(1, 0).map(s => ({ ...s, dy: -s.dy }))) },
+    { group: 'wheel', name: '3 notches @250ms', from: 1, expect: [1, 3], act: wheel(notches(3, 250)) },
+    { group: 'wheel', name: '6 notches @150ms (fast spin)', from: 1, expect: [1, 6], act: wheel(notches(6, 150)) },
+    { group: 'wheel', name: '1 notch over the scene-4 carousel', from: 4, expect: [1, 1], act: wheelAt() },
+    { group: 'wheel', name: 'horizontal swipe over the carousel', from: 4, expect: [0, 0], act: async ctx => { await wheel(Array.from({ length: 25 }, (_, i) => ({ dx: 30, dy: 0, delayMs: i ? 16 : 0 })), await carouselCenter(ctx.page))(ctx); return { carouselScrollLeft: await carouselScrollLeft(ctx.page) }; } },
+    { group: 'wheel', name: 'ctrl+wheel (pinch zoom gesture)', from: 3, expect: [0, 0], act: holdKeyWhileWheel('Control', notches(5, 60).map(s => ({ ...s, dy: 12, modifiers: 2 }))) },
+    { group: 'trackpad', name: 'gentle swipe (all deltas < 8px)', from: 1, expect: [1, 1], act: wheel(trackpadGesture('gentle')) },
+    { group: 'trackpad', name: 'slow start, then accelerates', from: 1, expect: [1, 1], act: wheel(trackpadGesture('slowStart')) },
+    { group: 'trackpad', name: 'normal flick (~1.4 viewport of delta)', from: 1, expect: [1, 1], act: wheel(trackpadGesture('normal')) },
+    { group: 'trackpad', name: 'strong flick (~4 viewports of delta)', from: 1, expect: [1, 1], act: wheel(trackpadGesture('strong')) },
+    { group: 'trackpad', name: 'normal flick up, from scene 5', from: 5, expect: [-1, -1], act: wheel(trackpadGesture('normal', -1)) },
+    { group: 'trackpad', name: 'strong flick up, from scene 5', from: 5, expect: [-1, -1], act: wheel(trackpadGesture('strong', -1)) },
+    { group: 'key', name: 'ArrowDown', from: 2, expect: [1, 1], act: key('ArrowDown') },
+    { group: 'key', name: 'ArrowUp', from: 4, expect: [-1, -1], act: key('ArrowUp') },
+    { group: 'key', name: 'PageDown', from: 2, expect: [1, 1], act: key('PageDown') },
+    { group: 'key', name: 'PageUp', from: 4, expect: [-1, -1], act: key('PageUp') },
+    { group: 'key', name: 'Space', from: 2, expect: [1, 1], act: key('Space') },
+    { group: 'key', name: 'Shift+Space (browser convention: up)', from: 4, expect: [-1, -1], act: key('Shift+Space') },
+    { group: 'key', name: 'End', from: 1, expect: [6, 6], act: key('End') },
+    { group: 'key', name: 'Home', from: 5, expect: [-4, -4], act: key('Home') },
+    { group: 'key', name: 'hold ArrowDown 1s (auto-repeat)', from: 1, expect: [1, 6], act: key(['ArrowDown', 30, 33]) },
+    { group: 'nav', name: 'side dots 3 → 6 → 2 → 7 → 1', from: 1, expect: null, multi: true, settleMs: 1500, act: async ({ page }) => { const hops = []; for (const s of [3, 6, 2, 7, 1]) { await page.click(`.side-dot[data-target="scene-${s}"]`); await page.waitForTimeout(1700); const st = await pageState(page); hops.push(`${s}:${Math.round(st.y / st.sceneH) + 1}${Math.abs(st.offset) > 1 ? `(off ${Math.round(st.offset)}px)` : ''}`); } return { hops: hops.join(' ') }; } },
+    { group: 'nav', name: 'window resize 900 → 700 → 900 at scene 4', from: 4, expect: [0, 0], multi: true, settleMs: 1200, act: async ({ page }) => { const out = []; await page.setViewportSize({ width: 1440, height: 700 }); await page.waitForTimeout(800); let st = await pageState(page); out.push(`after shrink: scene ${Math.round(st.y / st.sceneH) + 1}, offset ${Math.round(st.offset)}px`); await page.setViewportSize({ width: 1440, height: 900 }); await page.waitForTimeout(800); st = await pageState(page); out.push(`after grow: scene ${Math.round(st.y / st.sceneH) + 1}, offset ${Math.round(st.offset)}px`); return { resize: out.join('; ') }; } },
+    { group: 'nav', name: 'Tab through 12 focusable elements', from: 1, expect: null, act: async ({ page }) => { for (let i = 0; i < 12; i++) await page.keyboard.press('Tab'); const inner = await page.evaluate(() => [...document.querySelectorAll('.scene')].map((s, i) => s.scrollTop > 0 ? `scene ${i + 1}: scrollTop ${s.scrollTop}` : null).filter(Boolean)); return { sceneInnerScroll: inner.join(', ') || 'none' }; } },
+    { group: 'nav', name: 'instant jump to 45% into scene 2 (deep link / find in page)', from: 1, expect: null, act: async ({ page }) => { await page.evaluate(() => window.scrollTo({ top: window.innerHeight * 1.45, behavior: 'instant' })); } }
+  ].filter(sc => !only || only.includes(sc.group));
+};
+
+const touchScenarios = (viewport, opts) => [
+  { group: 'touch', name: `slow drag up, no fling (${opts.label})`, from: 1, expect: [1, 1], act: async ({ page, cdp }) => touchSwipe(page, cdp, { distance: -300, moveMs: 1200 }) },
+  { group: 'touch', name: `normal swipe up (${opts.label})`, from: 1, expect: [1, 1], act: async ({ page, cdp }) => touchSwipe(page, cdp, { distance: -300, moveMs: 120 }) },
+  { group: 'touch', name: `fast fling up (${opts.label})`, from: 1, expect: [1, 1], act: async ({ page, cdp }) => touchSwipe(page, cdp, { distance: -200, moveMs: 60 }) },
+  { group: 'touch', name: `swipe down, from scene 4 (${opts.label})`, from: 4, expect: [-1, -1], act: async ({ page, cdp }) => touchSwipe(page, cdp, { distance: 300, moveMs: 120 }) },
+  { group: 'touch', name: `swipe up inside scene 6 (inner overflow, ${opts.label})`, from: 6, expect: null, act: async ({ page, cdp }) => { await touchSwipe(page, cdp, { distance: -300, moveMs: 120 }); const inner = await page.evaluate(() => document.querySelector('#scene-6').scrollTop); return { scene6InnerScrollTop: Math.round(inner) }; } },
+  // a plain (non-touch) context: the touch-emulated one swallows mouse wheel input
+  { group: 'touch', name: `mouse wheel on the touch layout (${opts.label})`, from: 1, expect: [1, 1], plain: true, act: wheel(notches(1, 0)) }
+].filter(sc => !only || only.includes(sc.group));
+
+// ---- layout scan: where does scene content not fit?
+
+async function layoutScan(browser, browserName) {
+  const rows = [];
+  const viewports = [];
+  for (const width of [1920, 1440, 1366, 1280, 1024, 801, 800, 768, 390]) {
+    for (const height of [1080, 900, 800, 720, 657, 600]) viewports.push({ width, height });
+  }
+  for (const viewport of viewports) {
+    const r = await withPage(browser, browserName, viewport, viewport.width <= 800 ? { hasTouch: true } : {}, async ({ page }) => page.evaluate(() => {
+      const vh = window.innerHeight;
+      const scenes = [...document.querySelectorAll('.scene')];
+      const mode = getComputedStyle(document.documentElement).scrollSnapType;
+      const perScene = scenes.map((s, i) => {
+        const box = s.getBoundingClientRect();
+        const content = s.querySelector('.scene-content').getBoundingClientRect();
+        const inner = getComputedStyle(s).overflowY;
+        return {
+          scene: i + 1,
+          // content sticking out above/below the scene box (invisible on desktop)
+          clipTop: Math.max(0, Math.round(box.top - content.top)),
+          clipBottom: Math.max(0, Math.round(content.bottom - box.bottom)),
+          innerScrollable: inner === 'auto' && s.scrollHeight > s.clientHeight + 1
+        };
+      });
+      return {
+        // computed value "y" is `y proximity` (initial strictness is not serialised)
+        mode: /mandatory/.test(mode) ? 'desktop (mandatory)' : 'mobile (proximity, inner scroll)',
+        docFits: document.documentElement.scrollHeight === vh * scenes.length,
+        clipped: perScene.filter(s => s.clipTop || s.clipBottom).map(s => `scene ${s.scene}: -${s.clipTop}/+${s.clipBottom}px`).join(', '),
+        innerScrollable: perScene.filter(s => s.innerScrollable).map(s => s.scene).join(',')
+      };
+    }));
+    rows.push([`${viewport.width}x${viewport.height}`, r.mode, r.docFits ? 'yes' : 'NO', r.clipped || '-', r.innerScrollable || '-']);
+  }
+  return rows;
+}
+
+// ---- main
+
+for (const [browserName, type] of Object.entries(BROWSERS)) {
+  if (wanted.length && !wanted.includes(browserName)) continue;
+  let browser;
+  try {
+    browser = await type.launch({ headless: !headed });
+  } catch (error) {
+    console.log(`\n##### ${browserName}: launch failed: ${String(error.message).split('\n')[0]}`);
+    continue;
+  }
+  console.log(`\n##### ${browserName} ${browser.version()} (${headed ? 'headed' : 'headless'})`);
+  const browserReport = { version: browser.version(), desktop: [], touch: [], layout: [] };
+
+  const viewport = { width: 1440, height: 900 };
+  const scenarios = desktopScenarios(browserName);
+  for (const sc of scenarios) {
+    const r = await runScenario(browser, browserName, viewport, sc);
+    browserReport.desktop.push(r);
+  }
+  libPrint(browserReport.desktop);
+
+  if (!only || only.includes('touch')) {
+    const devices = browserName === 'chromium'
+      ? [['phone 390x844', { width: 390, height: 844 }, { hasTouch: true, isMobile: true, dsf: 3, mobile: true, label: 'phone 390x844' }], ['tablet 1024x768', { width: 1024, height: 768 }, { hasTouch: true, mobile: false, label: 'tablet 1024x768' }]]
+      // Firefox/WebKit have no touch gesture API in Playwright: only the wheel
+      : [['phone 390x844', { width: 390, height: 844 }, { hasTouch: false, dsf: 3, mobile: true, label: 'phone 390x844' }]];
+    for (const [label, vp, opts] of devices) {
+      for (const sc of touchScenarios(vp, opts)) {
+        if (browserName !== 'chromium' && !sc.plain) continue;
+        const o = sc.plain ? { ...opts, hasTouch: false, isMobile: false } : opts;
+        browserReport.touch.push(await runScenario(browser, browserName, vp, sc, o));
+      }
+    }
+    libPrint(browserReport.touch);
+  }
+
+  if (!only || only.includes('layout')) {
+    browserReport.layout = await layoutScan(browser, browserName);
+    console.log('\n-- layout scan: does scene content fit? --');
+    printTable(['viewport', 'layout mode', 'doc = 7 viewports', 'content clipped (desktop)', 'inner scrollable scenes (mobile)'], browserReport.layout.filter(r => r[3] !== '-' || r[4] !== '-' || r[2] !== 'yes'));
+    console.log(`(${browserReport.layout.length} viewports checked, ${browserReport.layout.filter(r => r[3] !== '-' || r[4] !== '-' || r[2] !== 'yes').length} with findings listed above)`);
+  }
+
+  report[browserName] = browserReport;
+  await browser.close();
+}
+
+function libPrint(rows) {
+  const data = rows.map(r => [
+    r.name,
+    r.error ? '-' : `${r.from}→${r.to} (${r.delta > 0 ? '+' : ''}${r.delta ?? '?'})`,
+    r.error ? '-' : `${r.offset}px`,
+    r.error ? '-' : `${r.trajectory.moves}/${r.trajectory.reversals}/${r.trajectory.overshootScenes}/${r.trajectory.excursionScenes}`,
+    r.error ? '-' : `${r.trajectory.settleMs}ms`,
+    r.wheel?.total ? `${r.wheel.prevented}/${r.wheel.total}${r.preventedAt.length > 1 && r.wheel.total <= 10 ? ' @' + r.preventedAt.join(',') : ''}${r.gestureMs ? ` in ${r.gestureMs}ms (sent ${r.sentMs}) dt ${r.frameDt}` : ''}` : r.keys || '-',
+    r.extra && Object.keys(r.extra).length ? Object.entries(r.extra).map(([k, v]) => `${k}=${v}`).join(' ') : '',
+    r.notes.length ? r.notes.join(', ') : 'ok'
+  ]);
+  printTable(['scenario', 'scenes', 'off', 'moves/rev/over/exc', 'settle', 'prevented/wheel', 'extra', 'verdict'], data);
+}
+
+await server.close();
+if (jsonOut) {
+  const out = path.resolve(jsonOut);
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  fs.writeFileSync(out, JSON.stringify(report, null, 2));
+  console.log(`\nJSON report: ${out}`);
+}
