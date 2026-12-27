@@ -16,18 +16,20 @@
 
 ## Статус
 
-Фоны сцен подключаются автоматически: положи файл `images/<NN>_bg.png` — и он подхватится.
+Фоны сцен подключаются автоматически: положи файл `images/<NN>_bg.webp` — и он подхватится.
+Фоны хранятся в WebP (PNG весил 2–2.4 МБ на файл, WebP — 110–280 КБ при неотличимом качестве).
+Сгенерированный PNG конвертируй и удаляй оригинал: `cwebp -q 84 -m 6 -sharp_yuv images/<NN>_bg.png -o images/<NN>_bg.webp`
 Заменённые старые версии хранятся рядом как `<NN>_bg_old.png` и нигде не используются.
 
 | Сцена | Изображение | Статус |
 |---|---|---|
-| 01 — Приветствие | `images/01_bg.png` | ✅ готово (старое: `01_bg_old.png`) |
-| 02 — Работа | `images/02_bg.png` | нужно сгенерировать |
-| 03 — Путь разработчика | `images/03_bg.png` | ✅ готово (старое: `03_bg_old.png`) |
-| 04 — Пет-проекты | `images/04_bg.png` | ✅ готово |
-| 05 — Стриминг | `images/05_bg.png` | нужно сгенерировать |
-| 06 — Хобби | `images/06_<имя>_bg.png`: streaming, art, 3d, food, tea, outdoors, games, billiard, friends | готово 5 из 9; фон привязан к карточке по имени (`data-bg`), карточки можно переставлять местами; на сцене крутятся случайно, ховер карточки показывает свой фон |
-| 07 — Контакты | `images/07_bg.png` | нужно сгенерировать |
+| 01 — Приветствие | `images/01_bg.webp` | ✅ готово (старое: `01_bg_old.png`) |
+| 02 — Работа | `images/02_bg.webp` | нужно сгенерировать |
+| 03 — Путь разработчика | `images/03_bg.webp` | ✅ готово (старое: `03_bg_old.png`) |
+| 04 — Пет-проекты | `images/04_bg.webp` | ✅ готово |
+| 05 — Стриминг | `images/05_bg.webp` | нужно сгенерировать |
+| 06 — Хобби | `images/06_<имя>_bg.webp`: streaming, art, 3d, food, tea, outdoors, games, billiard, friends | готово 5 из 9; фон привязан к карточке по имени (`data-bg`), карточки можно переставлять местами; на сцене крутятся случайно, ховер карточки показывает свой фон |
+| 07 — Контакты | `images/07_bg.webp` | нужно сгенерировать |
 
 Карточки проектов сцены 04: картинки лежат локально — `images/04_twitch-bot.jpg`, `images/04_resizer.jpg`.
 Для заготовок (подсветка лестницы, редактор видео) потом можно положить `04_<имя>.jpg` и добавить в
@@ -98,7 +100,7 @@
 
 ### Scene 06 — Хобби-карточки (9 маленьких, формат 1:1)
 
-Каждая карточка имеет атрибут `data-bg="<имя>"`, файл фона — `images/06_<имя>_bg.png`.
+Каждая карточка имеет атрибут `data-bg="<имя>"`, файл фона — `images/06_<имя>_bg.webp`.
 Привязка по имени, а не по номеру, поэтому карточки можно переставлять в любом порядке.
 Отсутствующие файлы подхватятся автоматически, когда появятся в `images/`.
 
@@ -108,15 +110,15 @@
 > dark charcoal palette, red and mint accent lights, slightly stylized cinematic 3D,
 > no text, no logos, no watermark."
 
-1. **Стриминг** — `06_streaming_bg.png` ✅ — "An anthropomorphic fox with a headset in front of a streaming setup with a microphone and monitors."
-2. **Рисование и анимация** — `06_art_bg.png` — "An anthropomorphic fox drawing on a graphics tablet, sketches and framed artworks around."
-3. **3D-моделирование** — `06_3d_bg.png` ✅ — "An anthropomorphic fox sculpting a glowing 3D holographic model at a desk."
-4. **Вкусно поесть** — `06_food_bg.png` — "An anthropomorphic fox enjoying a beautifully plated meal at a cozy dark table."
-5. **Чай** — `06_tea_bg.png` ✅ — "An anthropomorphic fox pouring tea from a teapot into a cup, steam rising, tea cans and cups around."
-6. **Природа и движение** — `06_outdoors_bg.png` ✅ — "An anthropomorphic fox riding a bicycle through a green park in the evening."
-7. **Игры** — `06_games_bg.png` ✅ — "An anthropomorphic fox with a game controller in front of a glowing monitor."
-8. **Бильярд** — `06_billiard_bg.png` — "An anthropomorphic fox leaning over a billiard table, lining up a shot with a cue under warm low lamps."
-9. **Друзья** — `06_friends_bg.png` — "An anthropomorphic fox clinking glasses with friends at a cozy dark table."
+1. **Стриминг** — `06_streaming_bg.webp` ✅ — "An anthropomorphic fox with a headset in front of a streaming setup with a microphone and monitors."
+2. **Рисование и анимация** — `06_art_bg.webp` — "An anthropomorphic fox drawing on a graphics tablet, sketches and framed artworks around."
+3. **3D-моделирование** — `06_3d_bg.webp` ✅ — "An anthropomorphic fox sculpting a glowing 3D holographic model at a desk."
+4. **Вкусно поесть** — `06_food_bg.webp` — "An anthropomorphic fox enjoying a beautifully plated meal at a cozy dark table."
+5. **Чай** — `06_tea_bg.webp` ✅ — "An anthropomorphic fox pouring tea from a teapot into a cup, steam rising, tea cans and cups around."
+6. **Природа и движение** — `06_outdoors_bg.webp` ✅ — "An anthropomorphic fox riding a bicycle through a green park in the evening."
+7. **Игры** — `06_games_bg.webp` ✅ — "An anthropomorphic fox with a game controller in front of a glowing monitor."
+8. **Бильярд** — `06_billiard_bg.webp` — "An anthropomorphic fox leaning over a billiard table, lining up a shot with a cue under warm low lamps."
+9. **Друзья** — `06_friends_bg.webp` — "An anthropomorphic fox clinking glasses with friends at a cozy dark table."
 
 ---
 

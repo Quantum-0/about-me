@@ -197,7 +197,7 @@
         linear-gradient(135deg, #111 0%, #151515 100%);
     }
 
-    /* Scene backgrounds: images/<NN>_bg.png, loaded via JS when the file exists.
+    /* Scene backgrounds: images/<NN>_bg.webp, loaded via JS when the file exists.
        Fade in over 3s when the scene becomes active; reset (instantly) once
        scrolling settles on a different scene. */
     .scene-bg {
@@ -214,7 +214,7 @@
       opacity: 1;
     }
 
-    /* Scene 6 extra backgrounds: images/06_<name>_bg.png (<name> = the card's
+    /* Scene 6 extra backgrounds: images/06_<name>_bg.webp (<name> = the card's
        data-bg) cross-fade in random order; hovering a card shows its own
        background. Cards can be reordered — the background follows the name. */
     .scene-bg-stack {
@@ -1369,13 +1369,13 @@
     let currentLang = "ru";
     let activeScene = null;
 
-    // Scene backgrounds: images/<NN>_bg.png is applied automatically once the file exists.
+    // Scene backgrounds: images/<NN>_bg.webp is applied automatically once the file exists.
     document.querySelectorAll(".scene-bg").forEach(bg => {
-      const src = `images/${bg.dataset.bg}_bg.png`;
+      const src = `images/${bg.dataset.bg}_bg.webp`;
       const img = new Image();
       img.src = src;
       // Decode up front, off the main thread: otherwise the first frame of a
-      // scene waits for a 1.6-megapixel PNG to decode. Missing files reject.
+      // scene waits for a full-screen image to decode. Missing files reject.
       img.decode().then(() => {
         bg.style.backgroundImage = `url("${src}")`;
         bg.classList.add("is-loaded");
@@ -1385,7 +1385,7 @@
       }).catch(() => {});
     });
 
-    // Scene 6: extra backgrounds images/06_<name>_bg.png (<name> = the card's
+    // Scene 6: extra backgrounds images/06_<name>_bg.webp (<name> = the card's
     // data-bg attribute) cross-fade in random order while the scene is active.
     // Hovering a card pins its own background; layers are added only for files
     // that actually exist, so the scene keeps working before all files are in
@@ -1456,7 +1456,7 @@
       scene6Cards.forEach(card => {
         const name = card.dataset.bg;
         if (!name) return;
-        const src = `images/06_${name}_bg.png`;
+        const src = `images/06_${name}_bg.webp`;
         const img = new Image();
         img.src = src;
         img.decode().then(() => {
