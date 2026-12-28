@@ -888,101 +888,135 @@
 
     /* ---------- Responsive ---------- */
 
-    /* Phones and portrait tablets. A scene taller than the screen scrolls its
-       own content; `proximity` snapping and the settle check then take the
-       page on to the next scene. --dp stays 1px here: the sizes below are
-       plain pixels for a 390x844 screen. */
+    /* Phones and portrait tablets. Every scene is laid out to fit its 100svh in
+       one piece, so the page only scrolls from scene to scene: a scene that
+       scrolls inside shows its text sliding over a background that stays put.
+       The rhythm is plain pixels tuned on a 360x560 window, the titles and the
+       lead also look at the height of the screen; the `layout` scan checks it
+       all in both languages, and the script picks a tighter rhythm (is-tight)
+       for a scene that still does not fit. What overflows even then (a
+       320px-wide phone, an unusually long translation) falls back to scrolling
+       its own content; `proximity` snapping and the settle check then take the
+       page on. --dp stays 1px here. */
     @media (max-width: 800px) {
       html {
         scroll-snap-type: y proximity;
       }
 
+      /* Titles and the lead grow with the height of the screen (a tablet in
+         portrait gets almost the desktop sizes) but stay small on a short
+         phone, where the height is what the content is short of. */
       .scene {
-        padding-top: 88px;
-        padding-bottom: 48px;
+        padding-top: clamp(72px, 12svh, 150px);
+        padding-bottom: 12px;
         align-items: flex-start;
         overflow-y: auto;
       }
 
-      .scene-content {
-        padding-bottom: 24px;
+      .scene-number { margin-bottom: 12px; }
+      .eyebrow { margin-bottom: 10px; line-height: 1.3; }
+      .lead { margin-top: 14px; font-size: clamp(16px, min(4vw, 2.2svh), 22px); line-height: 1.35; }
+      .small-copy { margin-top: 12px; font-size: clamp(13px, min(3.6vw, 1.7svh), 15px); line-height: 1.42; }
+      #scene-2 .small-copy { line-height: 1.42; }
+
+      h1 {
+        font-size: clamp(46px, 14.5vw, 82px);
       }
 
-      .scene-number { margin-bottom: 20px; }
-      .eyebrow { margin-bottom: 14px; }
-      .lead { margin-top: 24px; }
-      .small-copy { margin-top: 16px; font-size: 14px; line-height: 1.6; }
-      .tags, .cta-row { margin-top: 26px; }
-      .timeline { margin-top: 20px; }
-      .contacts { margin-top: 24px; }
-
-      .cards {
-        grid-template-columns: 1fr;
-        margin-top: 24px;
+      h2 {
+        font-size: clamp(28px, min(13vw, 7svh), 72px);
       }
 
-      .card {
-        --card-pad: 16px;
-        min-height: 0;
-        border-radius: 16px;
+      .scene.compact-title h2 {
+        font-size: clamp(26px, min(11vw, 6.5svh), 60px);
       }
 
-      .card-image {
-        height: 104px;
-        margin-bottom: 14px;
+      #scene-6 h2 {
+        font-size: clamp(22px, min(9vw, 5.6svh), 46px);
+        line-height: 1.05;
       }
 
-      .card h3 {
-        margin: 12px 0 6px;
-        font-size: 16px;
-      }
-
-      .card p {
-        line-height: 1.5;
-      }
-
-      /* Scene 4 stays a horizontal carousel; scene 6 switches to two equal
-         columns so nine cards don't stretch the scene too tall. */
-      #scene-4 .cards {
-        display: flex;
-      }
-
-      #scene-4 .carousel-track .card {
-        width: 78vw;
-      }
-
-      #scene-6 .cards {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 10px;
-        margin-top: 20px;
-      }
-
-      #scene-6 .card {
-        padding: 14px;
-      }
-
-      #scene-6 .card-icon {
-        font-size: 18px;
-      }
-
-      /* Narrow columns: a long word ("3D-моделирование") stays inside its card. */
-      #scene-6 .card h3 {
-        margin: 10px 0 5px;
-        font-size: 15px;
-        line-height: 1.25;
-        overflow-wrap: anywhere;
-        hyphens: auto;
+      /* three lines where the other titles take two */
+      #scene-4 h2 {
+        font-size: clamp(24px, min(9vw, 5.4svh), 46px);
       }
 
       .scene-split {
         grid-template-columns: 1fr;
       }
 
-      /* the years on one line ("2024 — now") */
+      .tags, .cta-row { margin-top: 16px; }
+      .tag { padding: 7px 12px; }
+      .button { min-height: 42px; padding: 0 16px; }
+
+      /* the year and the title on one line, the description under both: it keeps
+         the full width of the scene instead of a column squeezed next to the
+         years */
+      .timeline { margin-top: 14px; }
       .timeline-item {
-        grid-template-columns: max-content 1fr;
-        gap: 12px;
-        padding: 10px 0;
+        grid-template-columns: max-content minmax(0, 1fr);
+        grid-template-areas:
+          "year title"
+          "desc desc";
+        gap: 3px 12px;
+        padding: 8px 0;
+      }
+
+      .timeline-item > div:last-child { display: contents; }
+      .timeline-year { grid-area: year; line-height: 18px; }
+      .timeline-title { grid-area: title; font-size: 15px; line-height: 18px; }
+      .timeline-desc { grid-area: desc; margin-top: 0; line-height: 1.4; }
+
+      .card {
+        --card-pad: 14px;
+        min-height: 0;
+        border-radius: 16px;
+      }
+
+      .card-image {
+        height: clamp(88px, calc(26svh - 48px), 150px);
+        margin-bottom: 12px;
+      }
+
+      .card h3 {
+        margin: 10px 0 4px;
+        font-size: 15px;
+      }
+
+      .card p {
+        line-height: 1.45;
+      }
+
+      /* Scene 4 stays a horizontal carousel. */
+      #scene-4 .cards {
+        display: flex;
+      }
+
+      #scene-4 .carousel { margin-top: 14px; }
+
+      #scene-4 .carousel-track .card {
+        width: 78vw;
+      }
+
+      .contacts {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+        margin-top: 16px;
+      }
+
+      .contact {
+        min-width: 0;
+        gap: 3px;
+        padding: 11px 13px;
+      }
+
+      .contact.main {
+        grid-column: 1 / -1;
+      }
+
+      .contact-value {
+        font-size: 13px;
       }
 
       .side-nav {
@@ -994,27 +1028,106 @@
         display: none;
       }
 
-      h1 {
-        font-size: clamp(48px, 15vw, 82px);
+      /* A tapped card keeps :hover until the next tap elsewhere, which would
+         leave the list dimmed; the unfolded card is highlighted instead. */
+      #scene-6:has(.card:hover) .card:not(:hover) { opacity: 1; }
+      #scene-6:has(.card:hover) h2 { opacity: 1; }
+      #scene-6:has(.card:hover)::before { opacity: 1; }
+      #scene-6 .card:hover {
+        border-color: var(--line);
+        background-color: rgba(255,255,255,.06);
+        box-shadow: none;
       }
 
-      h2 {
-        font-size: clamp(43px, 13vw, 72px);
-      }
-
-      .scene.compact-title h2 {
-        font-size: clamp(38px, 11vw, 60px);
-      }
-
-      #scene-6 h2 {
-        font-size: clamp(30px, 9vw, 46px);
-      }
-    }
-
-    @media (max-width: 359px) {
+      /* Scene 6 without the script: full cards, one per row. */
       #scene-6 .cards {
         grid-template-columns: 1fr;
+        margin-top: 14px;
       }
+
+      /* Scene 6 as a flow of nine flat cards, "icon + title" in one row, as
+         many per line as fit. A tap unfolds a card: it takes a whole line and
+         its description appears under the title. The script adds is-accordion
+         (and the button role) on the phone layout only. */
+      #scene-6 .cards.is-accordion {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+
+      #scene-6 .cards.is-accordion .card {
+        display: grid;
+        flex: 0 0 auto;
+        min-height: 0;
+        grid-template-columns: 18px minmax(0, 1fr);
+        align-items: center;
+        gap: 6px 10px;
+        padding: 9px 12px;
+        border-radius: 14px;
+        cursor: pointer;
+      }
+
+      #scene-6 .cards.is-accordion .card-icon {
+        font-size: 16px;
+        line-height: 1;
+        text-align: center;
+      }
+
+      #scene-6 .cards.is-accordion .card h3 {
+        margin: 0;
+        font-size: 14px;
+        line-height: 1.25;
+        white-space: nowrap;
+      }
+
+      #scene-6 .cards.is-accordion .card p {
+        display: none;
+        grid-column: 2;
+        font-size: 13px;
+        line-height: 1.45;
+      }
+
+      #scene-6 .cards.is-accordion .card.is-open {
+        flex: 1 0 100%;
+        border-color: rgba(255,255,255,.3);
+        background-color: rgba(17,17,17,.5);
+      }
+
+      #scene-6 .cards.is-accordion .card.is-open h3 {
+        white-space: normal;
+      }
+
+      #scene-6 .cards.is-accordion .card.is-open p {
+        display: block;
+      }
+
+      /* A scene that still does not fit gets the tight rhythm: on a 360x640
+         phone the viewport is about 560px once the browser's bars are taken
+         into account. The script measures every scene and adds is-tight to
+         the ones that need it; what overflows even then keeps scrolling
+         inside. */
+      .scene.is-tight { padding-top: 64px; }
+      .scene.is-tight .scene-number { margin-bottom: 8px; }
+      .scene.is-tight .eyebrow { margin-bottom: 8px; }
+      .scene.is-tight .lead { margin-top: 8px; font-size: 14px; line-height: 1.35; }
+      .scene.is-tight .small-copy { margin-top: 8px; line-height: 1.33; }
+      #scene-2.is-tight .small-copy { line-height: 1.33; }
+      .scene.is-tight.scene.compact-title h2 { font-size: clamp(24px, min(7.6vw, 5.6svh), 34px); }
+      #scene-4.is-tight h2 { font-size: clamp(23px, min(7.6vw, 5svh), 36px); }
+      .scene.is-tight h2 { font-size: clamp(26px, min(8vw, 5.5svh), 36px); }
+      .scene.is-tight .tags, .scene.is-tight .cta-row { margin-top: 12px; }
+      .scene.is-tight .timeline { margin-top: 10px; }
+      .scene.is-tight .timeline-item { padding: 6px 0; }
+      .scene.is-tight .card-image { height: 80px; }
+      .scene.is-tight .card h3 { margin-top: 8px; }
+      .scene.is-tight .contacts { margin-top: 12px; }
+
+      /* A scene that fits is not scrollable at all (the script adds
+         is-fitting). During the entrance animation the last block of a scene
+         sits 55px below its place, and the browser counts that as scrollable
+         overflow until the next layout — so a scene that fit could still be
+         scrolled a little inside. */
+      .scene.is-fitting { overflow: hidden; }
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -1562,6 +1675,92 @@
       });
     }
 
+    // Phones: the hobby cards are a flat list of "icon + title" (CSS, ≤800px)
+    // and a tap unfolds one of them — see `is-accordion` in the styles. The
+    // list collapses only once this runs, so without the script every card
+    // stays open.
+    const scene6List = document.querySelector("#scene-6 .cards");
+    const phoneLayout = window.matchMedia("(max-width: 800px)");
+
+    function scene6Unfold(card) {
+      const open = !card.classList.contains("is-open");
+      scene6Cards.forEach(other => {
+        const isOpen = open && other === card;
+        other.classList.toggle("is-open", isOpen);
+        other.setAttribute("aria-expanded", String(isOpen));
+      });
+      // the unfolded card keeps its own background, as a hovered one does
+      scene6Hovered = open;
+      if (open) scene6Show(card.dataset.bg);
+      fitScenes();
+    }
+
+    scene6Cards.forEach(card => {
+      card.addEventListener("click", () => {
+        if (phoneLayout.matches) scene6Unfold(card);
+      });
+      // Enter/Space unfold the focused card; Space must not also be the page's
+      // "next scene" key, hence the stop
+      card.addEventListener("keydown", event => {
+        if (phoneLayout.matches && (event.key === "Enter" || event.key === " ")) {
+          event.preventDefault();
+          event.stopPropagation();
+          scene6Unfold(card);
+        }
+      });
+    });
+
+    function scene6SyncLayout() {
+      const list = phoneLayout.matches;
+      scene6List.classList.toggle("is-accordion", list);
+      scene6Cards.forEach(card => {
+        card.classList.remove("is-open");
+        if (list) {
+          card.setAttribute("role", "button");
+          card.setAttribute("tabindex", "0");
+          card.setAttribute("aria-expanded", "false");
+        } else {
+          card.removeAttribute("role");
+          card.removeAttribute("tabindex");
+          card.removeAttribute("aria-expanded");
+        }
+      });
+      scene6Hovered = false;
+    }
+
+    scene6SyncLayout();
+    phoneLayout.addEventListener("change", () => {
+      scene6SyncLayout();
+      fitScenes();
+    });
+
+    // A scene laid out taller than its 100svh gets the tight rhythm (see
+    // is-tight in the styles), so that every scene fits its screen and the
+    // page only scrolls from scene to scene; what overflows even then scrolls
+    // inside. Measured per scene: the English copy, or another phone's system
+    // font, wraps differently.
+    function fitScenes() {
+      const phone = phoneLayout.matches;
+      scenes.forEach(scene => {
+        scene.classList.remove("is-tight");
+        scene.classList.remove("is-fitting");
+        if (!phone) return;
+        const fits = () => {
+          // not scrollHeight: the entrance animation still has the last block
+          // of a scene 55px lower, and that shift counts as scrollable overflow
+          const box = scene.getBoundingClientRect();
+          const content = scene.querySelector(".scene-content").getBoundingClientRect();
+          return content.bottom + parseFloat(getComputedStyle(scene).paddingBottom) <= box.bottom + 0.5;
+        };
+        if (!fits()) scene.classList.add("is-tight");
+        // and one that fits must not be scrollable at all (see is-fitting)
+        if (fits()) scene.classList.add("is-fitting");
+      });
+    }
+
+    fitScenes();
+    window.addEventListener("resize", fitScenes);
+
     // Scene 4: projects carousel — arrow buttons scroll the horizontal track
     // by one card. The scroll is animated through direct scrollLeft
     // assignments driven by a timer chain: programmatic smooth scrolling,
@@ -1673,6 +1872,7 @@
       });
 
       localStorage.setItem("quantum0-lang", lang);
+      fitScenes();
     }
 
     langButtons.forEach(btn => {

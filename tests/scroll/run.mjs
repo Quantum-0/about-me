@@ -79,10 +79,23 @@ const carouselCenter = page => page.evaluate(() => {
 
 const carouselScrollLeft = page => page.evaluate(() => Math.round(document.querySelector('#scene-4 .carousel-track').scrollLeft));
 
+// Chromium only: a finger tap through the compositor, at the centre of the
+// first element matching `selector`. Not locator.tap(): its scroll-into-view
+// can displace the page while the scene's entrance animation is still running,
+// and the page's settle check then reads that as a swipe and changes scene.
+async function touchTap(page, selector, index = 0) {
+  const box = await page.locator(selector).nth(index).boundingBox();
+  await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+}
+
 // Chromium only: a real finger through the compositor — touch down, move
 // `distance` px over `moveMs` (dragging slowly gives no fling, a quick
 // flick does), lift. yDistance > 0 drags the content down (previous scene).
-async function touchSwipe(page, cdp, { distance = -300, moveMs = 120, x = 195, y = 600 } = {}) {
+async function touchSwipe(page, cdp, { distance = -300, moveMs = 120 } = {}) {
+  // the finger starts in the lower half of the screen, whatever its height
+  const { width, height } = page.viewportSize();
+  const x = Math.round(width / 2);
+  const y = Math.round(height * 0.7);
   const steps = Math.max(2, Math.round(moveMs / 16));
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
   for (let i = 1; i <= steps; i++) {
@@ -253,16 +266,47 @@ const desktopScenarios = (browserName) => {
     { group: 'nav', name: 'side dots 3 → 6 → 2 → 7 → 1', from: 1, expect: null, multi: true, settleMs: 1500, act: async ({ page }) => { const hops = []; for (const s of [3, 6, 2, 7, 1]) { await page.click(`.side-dot[data-target="scene-${s}"]`); await page.waitForTimeout(1700); const st = await pageState(page); hops.push(`${s}:${Math.round(st.y / st.sceneH) + 1}${Math.abs(st.offset) > 1 ? `(off ${Math.round(st.offset)}px)` : ''}`); } return { hops: hops.join(' ') }; } },
     { group: 'nav', name: 'window resize 900 → 700 → 900 at scene 4', from: 4, expect: [0, 0], multi: true, settleMs: 1200, act: async ({ page }) => { const out = []; await page.setViewportSize({ width: 1440, height: 700 }); await page.waitForTimeout(800); let st = await pageState(page); out.push(`after shrink: scene ${Math.round(st.y / st.sceneH) + 1}, offset ${Math.round(st.offset)}px`); await page.setViewportSize({ width: 1440, height: 900 }); await page.waitForTimeout(800); st = await pageState(page); out.push(`after grow: scene ${Math.round(st.y / st.sceneH) + 1}, offset ${Math.round(st.offset)}px`); return { resize: out.join('; ') }; } },
     { group: 'nav', name: 'Tab through 12 focusable elements', from: 1, expect: null, act: async ({ page }) => { for (let i = 0; i < 12; i++) await page.keyboard.press('Tab'); const inner = await page.evaluate(() => [...document.querySelectorAll('.scene')].map((s, i) => s.scrollTop > 0 ? `scene ${i + 1}: scrollTop ${s.scrollTop}` : null).filter(Boolean)); return { sceneInnerScroll: inner.join(', ') || 'none' }; } },
-    { group: 'nav', name: 'instant jump to 45% into scene 2 (deep link / find in page)', from: 1, expect: null, act: async ({ page }) => { await page.evaluate(() => window.scrollTo({ top: window.innerHeight * 1.45, behavior: 'instant' })); } }
+    { group: 'nav', name: 'instant jump to 45% into scene 2 (deep link / find in page)', from: 1, expect: null, act: async ({ page }) => { await page.evaluate(() => window.scrollTo({ top: window.innerHeight * 1.45, behavior: 'instant' })); } },
+    // the phone layout is switched on and off by the width: the hobby list
+    // becomes a tap-to-unfold accordion and back, leaving nothing behind
+    { group: 'nav', name: 'window resize 1440x900 → 390x664 → 1440x900 at scene 6 (hobby list ↔ accordion)', from: 6, expect: [0, 0], multi: true, settleMs: 1200, act: async ({ page }) => { const list = () => page.evaluate(() => { const cards = [...document.querySelectorAll('#scene-6 .cards .card')]; return `accordion ${document.querySelector('#scene-6 .cards').classList.contains('is-accordion')}, buttons ${cards.filter(c => c.getAttribute('role') === 'button').length}, open ${cards.filter(c => c.classList.contains('is-open')).length}, tight ${document.querySelectorAll('.scene.is-tight').length}`; }); const out = [`desktop: ${await list()}`]; await page.setViewportSize({ width: 390, height: 664 }); await page.waitForTimeout(800); out.push(`phone: ${await list()}`); await page.setViewportSize({ width: 1440, height: 900 }); await page.waitForTimeout(800); out.push(`desktop again: ${await list()}`); return { layout: out.join('; ') }; } },
   ].filter(sc => !only || only.includes(sc.group));
 };
 
+// `opts.mobile` marks a device on the phone layout (≤800px wide).
 const touchScenarios = (viewport, opts) => [
   { group: 'touch', name: `slow drag up, no fling (${opts.label})`, from: 1, expect: [1, 1], act: async ({ page, cdp }) => touchSwipe(page, cdp, { distance: -300, moveMs: 1200 }) },
   { group: 'touch', name: `normal swipe up (${opts.label})`, from: 1, expect: [1, 1], act: async ({ page, cdp }) => touchSwipe(page, cdp, { distance: -300, moveMs: 120 }) },
   { group: 'touch', name: `fast fling up (${opts.label})`, from: 1, expect: [1, 1], act: async ({ page, cdp }) => touchSwipe(page, cdp, { distance: -200, moveMs: 60 }) },
   { group: 'touch', name: `swipe down, from scene 4 (${opts.label})`, from: 4, expect: [-1, -1], act: async ({ page, cdp }) => touchSwipe(page, cdp, { distance: 300, moveMs: 120 }) },
-  { group: 'touch', name: `swipe up inside scene 6 (inner overflow, ${opts.label})`, from: 6, expect: null, act: async ({ page, cdp }) => { await touchSwipe(page, cdp, { distance: -300, moveMs: 120 }); const inner = await page.evaluate(() => document.querySelector('#scene-6').scrollTop); return { scene6InnerScrollTop: Math.round(inner) }; } },
+  // every scene fits its screen on a phone: nothing scrolls inside, the page moves on
+  { group: 'touch', name: `swipe up from scene 6 (nothing scrolls inside, ${opts.label})`, from: 6, expect: [1, 1], act: async ({ page, cdp }) => { await touchSwipe(page, cdp, { distance: -300, moveMs: 120 }); const inner = await page.evaluate(() => document.querySelector('#scene-6').scrollTop); return { scene6InnerScrollTop: Math.round(inner) }; } },
+  // the hobby list: a tap unfolds a card under its title, a second tap folds it,
+  // another card folds the first — and the page stays put through all of it
+  ...(opts.mobile ? [{ group: 'touch', name: `tap a hobby card: it unfolds, the page stays (${opts.label})`, from: 6, expect: [0, 0],
+    act: async ({ page }) => {
+      // let the entrance animation finish, so the cards are where a finger finds them
+      await page.waitForTimeout(1500);
+      const card = '#scene-6 .cards .card';
+      const state = () => page.evaluate(() => {
+        const scene = document.querySelector('#scene-6');
+        const open = scene.querySelectorAll('.card.is-open');
+        return { open: open.length, aria: open[0]?.getAttribute('aria-expanded') ?? '-', desc: open[0] ? getComputedStyle(open[0].querySelector('p')).display : '-', over: Math.max(0, scene.scrollHeight - scene.clientHeight), scrollTop: Math.round(scene.scrollTop) };
+      });
+      const out = [];
+      await touchTap(page, card, 4); await page.waitForTimeout(300);
+      let s = await state(); out.push(`tap: open ${s.open}, aria ${s.aria}, desc ${s.desc}, inner scroll ${s.over}px`);
+      await touchTap(page, card, 4); await page.waitForTimeout(300);
+      s = await state(); out.push(`again: open ${s.open}`);
+      await touchTap(page, card, 2); await page.waitForTimeout(200);
+      await touchTap(page, card, 3); await page.waitForTimeout(300);
+      s = await state(); out.push(`other card: open ${s.open}, scrollTop ${s.scrollTop}`);
+      return { accordion: out.join('; ') };
+    } }] : []),
+  // a 320px-wide phone: scenes 2-6 do not fit even in the tight rhythm and fall
+  // back to scrolling inside — a swipe reads what overflows (19px in scene 2)
+  // and the rest of it moves the page on; staying is fine too
+  ...(opts.small ? [{ group: 'touch', name: `swipe up inside scene 2 (a scene that does not fit, ${opts.label})`, from: 2, expect: [0, 1], multi: true, act: async ({ page, cdp }) => { await touchSwipe(page, cdp, { distance: -300, moveMs: 1200 }); const inner = await page.evaluate(() => document.querySelector('#scene-2').scrollTop); return { scene2InnerScrollTop: Math.round(inner) }; } }] : []),
   // a plain (non-touch) context: the touch-emulated one swallows mouse wheel input
   { group: 'touch', name: `mouse wheel on the touch layout (${opts.label})`, from: 1, expect: [1, 1], plain: true, act: wheel(notches(1, 0)) }
 ].filter(sc => !only || only.includes(sc.group));
@@ -276,14 +320,21 @@ const touchScenarios = (viewport, opts) => [
 
 // 1512x756 is a 14" MacBook under the browser chrome; 701 is the first height
 // above the short-window rules; 800/801 and 640/657 straddle two more.
+// Phones: 432x582 is a 6" Android under Chrome's bars (the screen the phone
+// layout was redone for), 375x553 an iPhone SE-class window, 540 the smallest
+// height at which every scene is laid out to fit in one piece; below 360 wide
+// or 540 tall a scene may scroll inside (320x568 is in the touch group).
 // less than this between the content and the fixed header or the scroll hint
 // already reads as "stuck together" (the 06 / 07 under the QUANTUM0 brand)
 const LAYOUT_CLEARANCE = 12;
 const gap = (scene, what, px) => `scene ${scene}: ${what} ${px < 0 ? `${-px}px under` : `${px}px`}`;
 
 const LAYOUT_VIEWPORTS = [];
-for (const width of [1920, 1512, 1440, 1366, 1280, 1024, 801, 800, 768, 390, 360]) {
+for (const width of [1920, 1512, 1440, 1366, 1280, 1024, 801, 800]) {
   for (const height of [1080, 900, 800, 756, 720, 701, 657, 600]) LAYOUT_VIEWPORTS.push({ width, height });
+}
+for (const width of [768, 432, 390, 375, 360]) {
+  for (const height of [1024, 844, 745, 664, 600, 582, 553, 540]) LAYOUT_VIEWPORTS.push({ width, height });
 }
 
 const measureLayout = page => page.evaluate(() => {
@@ -327,6 +378,7 @@ const measureLayout = page => page.evaluate(() => {
     }
     return {
       scene: i + 1,
+      tight: s.classList.contains('is-tight'),
       // content sticking out above/below the scene box (invisible on desktop)
       clipTop: Math.max(0, Math.round(box.top - cr.top)),
       clipBottom: Math.max(0, Math.round(cr.bottom - box.bottom)),
@@ -351,10 +403,29 @@ const measureLayout = page => page.evaluate(() => {
     };
   });
   return {
-    mode: desktop ? 'desktop (mandatory)' : 'mobile (proximity, inner scroll)',
+    mode: desktop ? 'desktop (mandatory)' : 'phone (proximity)',
     docFits: document.documentElement.scrollHeight === vh * scenes.length,
     perScene
   };
+});
+
+// Phones: the hobby list as a visitor works it. The card with the longest
+// description is unfolded by a real click on the page, and the scene is
+// measured while it is open — then folded again.
+const measureUnfolded = page => page.evaluate(() => {
+  const list = document.querySelector('#scene-6 .cards');
+  if (!list.classList.contains('is-accordion')) return null;
+  const card = [...list.querySelectorAll('.card')].sort((a, b) => b.querySelector('p').textContent.length - a.querySelector('p').textContent.length)[0];
+  card.click();
+  const scene = document.querySelector('#scene-6');
+  const open = {
+    over: Math.max(0, scene.scrollHeight - scene.clientHeight),
+    cards: list.querySelectorAll('.card.is-open').length,
+    aria: card.getAttribute('aria-expanded'),
+    desc: getComputedStyle(card.querySelector('p')).display
+  };
+  card.click();
+  return { ...open, folded: !list.querySelector('.card.is-open') && card.getAttribute('aria-expanded') === 'false' };
 });
 
 async function layoutScan(browser, browserName) {
@@ -367,10 +438,12 @@ async function layoutScan(browser, browserName) {
       const settled = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       await settled();
       const ru = await measureLayout(page);
+      const ruUnfolded = await measureUnfolded(page);
       await page.click('[data-lang="en"]');
       await settled();
       const en = await measureLayout(page);
-      return { ru, en };
+      const enUnfolded = await measureUnfolded(page);
+      return { ru, en, ruUnfolded, enUnfolded };
     });
     const both = [r.ru, r.en];
     // the Russian findings, then what only the English copy adds, marked "(en)"
@@ -378,6 +451,17 @@ async function layoutScan(browser, browserName) {
       const ru = pick(r.ru);
       return [...ru, ...pick(r.en).filter(item => !ru.includes(item)).map(item => `${item} (en)`)].join(', ') || '-';
     };
+    // what the unfolded card adds: a scene that starts scrolling inside, or a
+    // list that did not unfold or fold back (Russian, then English marked "(en)")
+    const unfoldNote = [r.ruUnfolded, r.enUnfolded].map((u, i) => {
+      if (!u) return '';
+      const notes = [
+        ...(u.over ? [`${u.over}px under`] : []),
+        ...(u.cards !== 1 || u.aria !== 'true' || u.desc === 'none' ? ['did not unfold'] : []),
+        ...(!u.folded ? ['did not fold'] : [])
+      ];
+      return notes.length ? notes.join(' ') + (i ? ' (en)' : '') : '';
+    }).filter(Boolean).join(', ');
     rows.push([
       `${viewport.width}x${viewport.height}`,
       r.ru.mode,
@@ -388,6 +472,9 @@ async function layoutScan(browser, browserName) {
       ])),
       list(m => m.perScene.filter(s => s.clipTop || s.clipBottom).map(s => `scene ${s.scene}: -${s.clipTop}/+${s.clipBottom}px`)),
       list(m => m.perScene.filter(s => s.innerScrollable).map(s => `scene ${s.scene}`)),
+      unfoldNote ? `scene 6, card unfolded: ${unfoldNote}` : '-',
+      // the compact rhythm the script picked for scenes that did not fit: a fact
+      list(m => m.perScene.filter(s => s.tight).map(s => String(s.scene))),
       list(m => m.perScene.filter(s => s.sideways > 0).map(s => `scene ${s.scene}: ${s.sideways}px`))
     ]);
   }
@@ -418,7 +505,7 @@ for (const [browserName, type] of Object.entries(BROWSERS)) {
 
   if (!only || only.includes('touch')) {
     const devices = browserName === 'chromium'
-      ? [['phone 390x844', { width: 390, height: 844 }, { hasTouch: true, isMobile: true, dsf: 3, mobile: true, label: 'phone 390x844' }], ['tablet 1024x768', { width: 1024, height: 768 }, { hasTouch: true, mobile: false, label: 'tablet 1024x768' }]]
+      ? [['phone 390x844', { width: 390, height: 844 }, { hasTouch: true, isMobile: true, dsf: 3, mobile: true, label: 'phone 390x844' }], ['phone 320x568', { width: 320, height: 568 }, { hasTouch: true, isMobile: true, dsf: 2, mobile: true, small: true, label: 'phone 320x568' }], ['tablet 1024x768', { width: 1024, height: 768 }, { hasTouch: true, mobile: false, label: 'tablet 1024x768' }]]
       // Firefox/WebKit have no touch gesture API in Playwright: only the wheel
       : [['phone 390x844', { width: 390, height: 844 }, { hasTouch: false, dsf: 3, mobile: true, label: 'phone 390x844' }]];
     for (const [label, vp, opts] of devices) {
@@ -433,9 +520,10 @@ for (const [browserName, type] of Object.entries(BROWSERS)) {
 
   if (!only || only.includes('layout')) {
     browserReport.layout = await layoutScan(browser, browserName);
-    const found = browserReport.layout.filter(r => r[2] !== 'yes' || r.slice(3).some(c => c !== '-'));
+    // every column but "tight rhythm" (a fact, not a fault)
+    const found = browserReport.layout.filter(r => r[2] !== 'yes' || r.slice(3, 7).some(c => c !== '-') || r[8] !== '-');
     console.log('\n-- layout scan: does every scene fit? --');
-    printTable(['viewport', 'layout mode', 'doc = 7 viewports', `gap to header / hint (desktop, under ${LAYOUT_CLEARANCE}px)`, 'content clipped (desktop)', 'inner scrollable scenes', 'off-screen sideways'], found);
+    printTable(['viewport', 'layout mode', 'doc = 7 viewports', `gap to header / hint (desktop, under ${LAYOUT_CLEARANCE}px)`, 'content clipped (desktop)', 'scene scrolls inside (phone: must be none; short desktop windows: compact mode)', 'hobby card unfolded (phone)', 'tight rhythm (phone)', 'off-screen sideways'], found);
     console.log(`(${browserReport.layout.length} viewports x 2 languages checked, ${found.length} viewports with findings listed above)`);
   }
 
