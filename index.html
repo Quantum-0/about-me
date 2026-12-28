@@ -1853,15 +1853,47 @@
     // and native `scroll-snap-stop: always` does not stop momentum in any
     // engine. A gesture is "events keep coming" — the lock is released shortly
     // after the last one, never on a timer counted from the first one, because
-    // momentum keeps sending events for one to two seconds. Two events created
-    // close together belong to one stream even if a stalled frame delayed their
+    // momentum keeps sending events for seconds. Two events created close
+    // together belong to one stream even if a stalled frame delayed their
     // delivery: the timer may have fired in the meantime, the stream has not
     // ended.
+    //
+    // A stream is not the same thing as a gesture, though: macOS starts the
+    // next flick inside the previous momentum, with no pause in the events at
+    // all, so "the stream goes on" cannot mean "the same swipe" — a page that
+    // takes it that way answers the first flick and swallows every following
+    // one. Inertia only ever slows down, a finger accelerates: once a stream
+    // has been slowing down, a speed-up is a new swipe and moves on a scene.
     const WHEEL_NOISE = 2;      // px, a trembling finger
     const GESTURE_END = 180;    // ms without new events that ends a gesture
+    const INERTIA_AFTER = 100;  // ms after its fastest event that a swipe is coasting
+    const RISE = 1.10;          // speed growth per event that coasting never shows...
+    const RISES = 3;            // ... and it takes a few: one step up is the inertia
+                                // kicking in after a slow lift-off, not a finger
+    const RISE_BITS = [0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4];   // bits set in 0..15
+    const LEAP = 2.5;           // a jump in one event is a finger too
+    const FLICK_SPEED = 0.25;   // px/ms a new swipe has to reach; slower is a dying tail
+    const FRAME = 16;           // ms, the assumed spacing of the first event of a stream
+    const CADENCE_SAMPLES = 5;  // event spacings that make up the stream's usual cadence
+    const CADENCE_SLACK = 2.5;  // a spacing this many times longer is a stall in delivery
+    const CADENCE_DRIFT = 0.15;  // a change in cadence smaller than this is just jitter
     let wheelGesture = null;    // { dir, timer }
+    let streamGesture = null;   // direction of the swipe already started in this stream
     let lastGestureDir = 1;
     let lastWheelStamp = 0;     // creation time of the previous wheel event
+    let streamSpeed = 0;        // px/ms of the previous pair of events
+    let lastDelta = 0;          // |dy| of the previous event
+    let gaps = [];              // the last few event spacings
+    let cadence = FRAME;        // their median
+    let peakSpeed = 0;          // fastest pair of events in the stream...
+    let peakStamp = 0;          // ... and when it happened
+    let riseMask = 0;           // the last four events, a bit set for each one faster
+                                // than the previous: RISES of them (one stumble allowed)
+
+    const median = values => {
+      const sorted = [...values].sort((a, b) => a - b);
+      return sorted[Math.floor(sorted.length / 2)];
+    };
 
     function wheelDelta(event) {
       // Firefox mice on Windows and Linux report lines (deltaMode 1);
@@ -1883,17 +1915,70 @@
 
       event.preventDefault();   // from here on the page never scrolls natively
 
-      const streamGap = event.timeStamp - lastWheelStamp;
-      lastWheelStamp = event.timeStamp;
-      if (!wheelGesture && streamGap > 0 && streamGap <= GESTURE_END) {
+      const stamp = event.timeStamp;
+      const gap = stamp - lastWheelStamp;
+      lastWheelStamp = stamp;
+      // The events paused: a new stream, and the old swipe is over even if its
+      // lock is still held because delivery was late. A timestamp that did not
+      // move says nothing (several events delivered in one millisecond): the
+      // event is folded into the previous one and only the lock is trusted.
+      const paused = gap > GESTURE_END;
+      const continuing = gap > 0 && !paused;
+
+      // Speed of the stream over the last two events: one event carries
+      // whatever arrived since the previous frame, so one alone is noisy —
+      // and so is its spacing: a late event is followed by a burst. So the
+      // spacing of an event is not taken from the event at all, but from the
+      // stream: the median of the last few spacings, its cadence. A spacing
+      // far longer than that is a stall in delivery (what queued up comes
+      // right after it), not a slow-down: nothing after it is compared with
+      // anything before it.
+      let speed = streamSpeed;
+      let ratio = 0;
+      if (continuing) {
+        const stalled = gap > cadence * CADENCE_SLACK;
+        gaps.push(gap);
+        if (gaps.length > CADENCE_SAMPLES) gaps.shift();
+        const steady = Math.max(median(gaps), FRAME / 4);   // a burst is no cadence
+        const shifted = steady < cadence * (1 - CADENCE_DRIFT) || steady > cadence * (1 + CADENCE_DRIFT);
+        cadence = steady;
+        speed = (Math.abs(dy) + lastDelta) / (2 * cadence);
+        // nor is a speed measured on another cadence: when the frame rate
+        // changes, the median jumps and takes the speed with it
+        ratio = stalled || shifted || streamSpeed === 0 ? 0 : speed / streamSpeed;
+        if (stalled) riseMask = 0;
+        riseMask = ((riseMask << 1) | (ratio >= RISE ? 1 : 0)) & 0b1111;
+        if (speed > peakSpeed) { peakSpeed = speed; peakStamp = stamp; }
+        streamSpeed = speed;
+        lastDelta = Math.abs(dy);
+      } else if (paused) {
+        speed = Math.abs(dy) / FRAME;
+        riseMask = 0;
+        peakSpeed = speed;
+        peakStamp = stamp;
+        streamSpeed = speed;
+        lastDelta = Math.abs(dy);
+        gaps = [];
+        cadence = FRAME;
+        clearTimeout(wheelGesture?.timer);
+        wheelGesture = null;
+        streamGesture = null;
+      } else {
+        lastDelta += Math.abs(dy);
+      }
+      // inertia only slows down: a stream that has been coasting and speeds up is a new swipe
+      const newSwipe = stamp - peakStamp >= INERTIA_AFTER && speed >= FLICK_SPEED && (RISE_BITS[riseMask] >= RISES || ratio >= LEAP);
+
+      if (!wheelGesture && continuing && streamGesture !== null) {
         wheelGesture = { dir: lastGestureDir, timer: 0 };           // a stalled frame split one gesture in two
       }
 
       if (wheelGesture) {
         clearTimeout(wheelGesture.timer);
-        // the rest of the gesture is swallowed; reversing is honoured only
+        // the rest of the swipe is swallowed; reversing is honoured only
         // once the jump has landed
-        if (direction === wheelGesture.dir || animating || Math.abs(dy) < WHEEL_NOISE) {
+        const rest = direction === wheelGesture.dir ? !newSwipe : animating || Math.abs(dy) < WHEEL_NOISE;
+        if (rest) {
           wheelGesture.timer = setTimeout(() => { wheelGesture = null; }, GESTURE_END);
           return;
         }
@@ -1901,8 +1986,13 @@
         return;
       }
 
+      // a new swipe starts here: its own acceleration is not another one
+      peakSpeed = speed;
+      peakStamp = stamp;
+      riseMask = 0;
       const next = Math.max(0, Math.min(scenes.length - 1, sceneTarget + direction));
       lastGestureDir = direction;
+      streamGesture = direction;
       wheelGesture = { dir: direction, timer: setTimeout(() => { wheelGesture = null; }, GESTURE_END) };
       if (next !== sceneTarget) scrollToScene(scenes[next]);
     }, { passive: false });
