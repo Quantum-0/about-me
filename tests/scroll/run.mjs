@@ -267,40 +267,129 @@ const touchScenarios = (viewport, opts) => [
   { group: 'touch', name: `mouse wheel on the touch layout (${opts.label})`, from: 1, expect: [1, 1], plain: true, act: wheel(notches(1, 0)) }
 ].filter(sc => !only || only.includes(sc.group));
 
-// ---- layout scan: where does scene content not fit?
+// ---- layout scan: does every scene fit?
+//
+// Between the fixed header and the scroll hint (desktop, where the content is
+// centred and clipped), inside the screen sideways, and — as a fact to know,
+// not a fault — which scenes scroll their own content (phones, short windows).
+// Measured in both languages: the English copy is not the same length.
+
+// 1512x756 is a 14" MacBook under the browser chrome; 701 is the first height
+// above the short-window rules; 800/801 and 640/657 straddle two more.
+// less than this between the content and the fixed header or the scroll hint
+// already reads as "stuck together" (the 06 / 07 under the QUANTUM0 brand)
+const LAYOUT_CLEARANCE = 12;
+const gap = (scene, what, px) => `scene ${scene}: ${what} ${px < 0 ? `${-px}px under` : `${px}px`}`;
+
+const LAYOUT_VIEWPORTS = [];
+for (const width of [1920, 1512, 1440, 1366, 1280, 1024, 801, 800, 768, 390, 360]) {
+  for (const height of [1080, 900, 800, 756, 720, 701, 657, 600]) LAYOUT_VIEWPORTS.push({ width, height });
+}
+
+const measureLayout = page => page.evaluate(() => {
+  const vh = window.innerHeight;
+  const scenes = [...document.querySelectorAll('.scene')];
+  // computed value "y" is `y proximity` (initial strictness is not serialised)
+  const desktop = /mandatory/.test(getComputedStyle(document.documentElement).scrollSnapType);
+  // what is seen of the fixed UI (the nav's padding is not part of it)
+  const fixed = [...document.querySelectorAll('.site-nav .brand, .site-nav .lang-switcher, .scroll-hint')]
+    .map(el => el.getBoundingClientRect())
+    .filter(r => r.width > 0 && r.height > 0);
+  const crosses = (a, b) => a.left < b.right - 1 && a.right > b.left + 1;
+  // a text block's box is as wide as the scene; what the eye meets is its text
+  const textRect = el => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    return range.getBoundingClientRect();
+  };
+  const perScene = scenes.map((s, i) => {
+    const box = s.getBoundingClientRect();
+    const content = s.querySelector('.scene-content');
+    const cr = content.getBoundingClientRect();
+    const inner = getComputedStyle(s).overflowY;
+    // the closest the content comes to the fixed header / to the scroll hint,
+    // in px (negative: it reaches under them); null when it never crosses them
+    let gapHeader = null, gapHint = null;
+    if (desktop) {
+      const blocks = [
+        ...[...content.querySelectorAll('.scene-number, .eyebrow, h1, h2, .lead, .small-copy')].map(textRect),
+        ...[...content.querySelectorAll('.cards:not(.carousel-track) > *, .carousel-track, .timeline-item, .contacts > *, .cta-row > *, .tags > *')].map(el => el.getBoundingClientRect())
+      ];
+      for (const b of blocks) {
+        if (b.height === 0 || b.right <= box.left || b.left >= box.right) continue;
+        const top = b.top - box.top, bottom = b.bottom - box.top;
+        for (const f of fixed) {
+          if (!crosses(b, f)) continue;
+          if (f.top < vh / 2) gapHeader = Math.min(gapHeader ?? Infinity, Math.round(top - f.bottom));
+          else gapHint = Math.min(gapHint ?? Infinity, Math.round(f.top - bottom));
+        }
+      }
+    }
+    return {
+      scene: i + 1,
+      // content sticking out above/below the scene box (invisible on desktop)
+      clipTop: Math.max(0, Math.round(box.top - cr.top)),
+      clipBottom: Math.max(0, Math.round(cr.bottom - box.bottom)),
+      innerScrollable: inner === 'auto' && s.scrollHeight > s.clientHeight + 1,
+      gapHeader,
+      gapHint,
+      // how far anything reaches beyond the scene's edges, from the layout
+      // boxes (scrollWidth is not recomputed after a transform is taken off,
+      // and the carousel's cards are clipped by the track, not the scene)
+      sideways: Math.max(0, Math.round(Math.max(...[...content.querySelectorAll('*')].map(el => {
+        const b = el.getBoundingClientRect();
+        if (!b.width) return 0;
+        for (let a = el.parentElement; a && a !== s; a = a.parentElement) {
+          const o = getComputedStyle(a).overflowX;
+          if (o === 'auto' || o === 'scroll' || o === 'hidden') {
+            const r = a.getBoundingClientRect();
+            if (b.right > r.right + 1 || b.left < r.left - 1) return 0;
+          }
+        }
+        return Math.max(b.right - box.right, box.left - b.left);
+      }))))
+    };
+  });
+  return {
+    mode: desktop ? 'desktop (mandatory)' : 'mobile (proximity, inner scroll)',
+    docFits: document.documentElement.scrollHeight === vh * scenes.length,
+    perScene
+  };
+});
 
 async function layoutScan(browser, browserName) {
   const rows = [];
-  const viewports = [];
-  for (const width of [1920, 1440, 1366, 1280, 1024, 801, 800, 768, 390]) {
-    for (const height of [1080, 900, 800, 720, 657, 600]) viewports.push({ width, height });
-  }
-  for (const viewport of viewports) {
-    const r = await withPage(browser, browserName, viewport, viewport.width <= 800 ? { hasTouch: true } : {}, async ({ page }) => page.evaluate(() => {
-      const vh = window.innerHeight;
-      const scenes = [...document.querySelectorAll('.scene')];
-      const mode = getComputedStyle(document.documentElement).scrollSnapType;
-      const perScene = scenes.map((s, i) => {
-        const box = s.getBoundingClientRect();
-        const content = s.querySelector('.scene-content').getBoundingClientRect();
-        const inner = getComputedStyle(s).overflowY;
-        return {
-          scene: i + 1,
-          // content sticking out above/below the scene box (invisible on desktop)
-          clipTop: Math.max(0, Math.round(box.top - content.top)),
-          clipBottom: Math.max(0, Math.round(content.bottom - box.bottom)),
-          innerScrollable: inner === 'auto' && s.scrollHeight > s.clientHeight + 1
-        };
-      });
-      return {
-        // computed value "y" is `y proximity` (initial strictness is not serialised)
-        mode: /mandatory/.test(mode) ? 'desktop (mandatory)' : 'mobile (proximity, inner scroll)',
-        docFits: document.documentElement.scrollHeight === vh * scenes.length,
-        clipped: perScene.filter(s => s.clipTop || s.clipBottom).map(s => `scene ${s.scene}: -${s.clipTop}/+${s.clipBottom}px`).join(', '),
-        innerScrollable: perScene.filter(s => s.innerScrollable).map(s => s.scene).join(',')
-      };
-    }));
-    rows.push([`${viewport.width}x${viewport.height}`, r.mode, r.docFits ? 'yes' : 'NO', r.clipped || '-', r.innerScrollable || '-']);
+  for (const viewport of LAYOUT_VIEWPORTS) {
+    const r = await withPage(browser, browserName, viewport, viewport.width <= 800 ? { hasTouch: true } : {}, async ({ page }) => {
+      // the entrance animation starts 90px to the side of the final place, and
+      // taking only the transform off leaves a one-second transition running
+      await page.addStyleTag({ content: '.reveal { transform: none !important; transition: none !important }' });
+      const settled = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await settled();
+      const ru = await measureLayout(page);
+      await page.click('[data-lang="en"]');
+      await settled();
+      const en = await measureLayout(page);
+      return { ru, en };
+    });
+    const both = [r.ru, r.en];
+    // the Russian findings, then what only the English copy adds, marked "(en)"
+    const list = pick => {
+      const ru = pick(r.ru);
+      return [...ru, ...pick(r.en).filter(item => !ru.includes(item)).map(item => `${item} (en)`)].join(', ') || '-';
+    };
+    rows.push([
+      `${viewport.width}x${viewport.height}`,
+      r.ru.mode,
+      both.every(m => m.docFits) ? 'yes' : 'NO',
+      list(m => m.perScene.flatMap(s => [
+        ...(s.gapHeader !== null && s.gapHeader < LAYOUT_CLEARANCE ? [gap(s.scene, 'header', s.gapHeader)] : []),
+        ...(s.gapHint !== null && s.gapHint < LAYOUT_CLEARANCE ? [gap(s.scene, 'hint', s.gapHint)] : [])
+      ])),
+      list(m => m.perScene.filter(s => s.clipTop || s.clipBottom).map(s => `scene ${s.scene}: -${s.clipTop}/+${s.clipBottom}px`)),
+      list(m => m.perScene.filter(s => s.innerScrollable).map(s => `scene ${s.scene}`)),
+      list(m => m.perScene.filter(s => s.sideways > 0).map(s => `scene ${s.scene}: ${s.sideways}px`))
+    ]);
   }
   return rows;
 }
@@ -344,9 +433,10 @@ for (const [browserName, type] of Object.entries(BROWSERS)) {
 
   if (!only || only.includes('layout')) {
     browserReport.layout = await layoutScan(browser, browserName);
-    console.log('\n-- layout scan: does scene content fit? --');
-    printTable(['viewport', 'layout mode', 'doc = 7 viewports', 'content clipped (desktop)', 'inner scrollable scenes (mobile)'], browserReport.layout.filter(r => r[3] !== '-' || r[4] !== '-' || r[2] !== 'yes'));
-    console.log(`(${browserReport.layout.length} viewports checked, ${browserReport.layout.filter(r => r[3] !== '-' || r[4] !== '-' || r[2] !== 'yes').length} with findings listed above)`);
+    const found = browserReport.layout.filter(r => r[2] !== 'yes' || r.slice(3).some(c => c !== '-'));
+    console.log('\n-- layout scan: does every scene fit? --');
+    printTable(['viewport', 'layout mode', 'doc = 7 viewports', `gap to header / hint (desktop, under ${LAYOUT_CLEARANCE}px)`, 'content clipped (desktop)', 'inner scrollable scenes', 'off-screen sideways'], found);
+    console.log(`(${browserReport.layout.length} viewports x 2 languages checked, ${found.length} viewports with findings listed above)`);
   }
 
   report[browserName] = browserReport;
