@@ -73,8 +73,33 @@ export const RECORDER = () => {
   };
   requestAnimationFrame(sample);
   const addEventLoggers = () => {
+    // State of the site's wheel handler after it saw the event — bindings of
+    // the page script's global lexical scope, absent on the fixture page:
+    // lock/swipe direction (0 = none), speed-ups among the last four events,
+    // stream speed, and the inner scroller that made the handler stand back.
+    const handlerState = e => {
+      try {
+        let inner = '-';
+        if (innerCanScroll(e.target, e.deltaY > 0 ? 1 : -1)) {
+          for (let el = e.target; el && el !== document.body; el = el.parentElement) {
+            const cs = getComputedStyle(el);
+            if (/auto|scroll/.test(cs.overflowY) && el.scrollHeight > el.clientHeight + 1) {
+              inner = `${el.className || el.tagName}:${Math.round(el.scrollTop)}/${el.scrollHeight - el.clientHeight}`;
+              break;
+            }
+          }
+        }
+        return {
+          lock: wheelGesture ? wheelGesture.dir : 0,
+          swipe: streamGesture ?? 0,
+          rises: [0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4][riseMask],
+          speed: +streamSpeed.toFixed(3),
+          inner
+        };
+      } catch { return null; }
+    };
     window.addEventListener('wheel', e => {
-      if (rec.on) rec.wheel.push({ t: performance.now(), created: e.timeStamp, dy: e.deltaY, dx: e.deltaX, mode: e.deltaMode, ctrl: e.ctrlKey, prevented: e.defaultPrevented });
+      if (rec.on) rec.wheel.push({ t: performance.now(), created: e.timeStamp, dy: e.deltaY, dx: e.deltaX, mode: e.deltaMode, ctrl: e.ctrlKey, prevented: e.defaultPrevented, st: handlerState(e) });
     }, { passive: true });
     window.addEventListener('keydown', e => {
       if (rec.on) rec.key.push({ t: performance.now(), key: e.key, shift: e.shiftKey, repeat: e.repeat, prevented: e.defaultPrevented });
@@ -144,7 +169,15 @@ export function trackpadGesture(kind = 'normal', dir = 1) {
     // typical flick: momentum keeps sending >=8px deltas for ~0.6s
     normal: { finger: [8, 16, 30, 50, 65, 70, 60], v0: 60, tau: 300 },
     // hard flick: momentum lasts ~2s and still sends >8px after the 750ms lock
-    strong: { finger: [12, 30, 60, 100, 140, 150, 140], v0: 140, tau: 400 }
+    strong: { finger: [12, 30, 60, 100, 140, 150, 140], v0: 140, tau: 400 },
+    // what a MacBook really sends: fractional finger deltas, then a long tail
+    // of half-pixel deltas that keeps coming for almost three seconds
+    mac: { finger: [0.5, 2, 6, 14, 24, 36, 44, 50, 52, 50, 44], v0: 48, tau: 600, quant: 0.5, floor: 0.5 },
+    // the finger slows down before lifting, and the inertia still starts
+    // much faster than its last events
+    lateLift: { finger: [8, 16, 30, 50, 65, 70, 60, 48, 38, 28, 20, 14, 10], v0: 32, tau: 300 },
+    // a slow deliberate drag: no inertia, speed wobbling
+    drag: { finger: [4, 6, 5, 7, 6, 8, 6, 7, 5, 6, 4, 6, 5, 3], v0: 0, tau: 1 }
   };
   const p = profiles[kind];
   const steps = p.finger.map(dy => ({ dy: dy * dir, delayMs: 16 }));
@@ -152,12 +185,40 @@ export function trackpadGesture(kind = 'normal', dir = 1) {
   let t = 16;
   for (;; t += 16) {
     const v = p.v0 * Math.exp(-t / p.tau);
-    if (v < 1) break;
-    steps.push({ dy: Math.round(v * 10) / 10 * dir, delayMs: 16 });
+    if (v < (p.floor ?? 1)) break;
+    const q = p.quant ?? 0.1;
+    steps.push({ dy: Math.round(v / q) * q * dir, delayMs: 16 });
     sum += v;
   }
   steps.total = Math.round(sum);
   steps.duration = t;
+  return steps;
+}
+
+// Several flicks in a row, each started startMs after the previous one — the
+// way a person leafs through a page. Like on a real trackpad, the next finger
+// lands while the previous momentum is still running: that momentum is cut
+// off at the moment the next flick starts. `dir` is one direction for all or
+// one per flick.
+export function trackpadSequence(kinds, startMs, dir = 1) {
+  const events = [];
+  kinds.forEach((kind, i) => {
+    const flick = trackpadGesture(kind, Array.isArray(dir) ? dir[i] : dir);
+    let at = 0;
+    for (const step of flick) {
+      at += step.delayMs;
+      if (i < kinds.length - 1 && at > startMs) break;
+      events.push({ t: i * startMs + at, dy: step.dy });
+    }
+  });
+  const steps = [];
+  let prev = 0;
+  for (const e of events.sort((a, b) => a.t - b.t)) {
+    steps.push({ dy: e.dy, delayMs: e.t - prev });
+    prev = e.t;
+  }
+  steps.total = events.reduce((a, e) => a + Math.abs(e.dy), 0);
+  steps.duration = prev;
   return steps;
 }
 

@@ -3,7 +3,7 @@
 //
 //   node run.mjs                       # all browsers, all scenario groups
 //   node run.mjs chromium firefox      # subset of browsers
-//   node run.mjs --only=wheel,key      # scenario groups: wheel, key, nav, touch, layout
+//   node run.mjs --only=wheel,key      # scenario groups: wheel, trackpad, sequence, key, nav, touch, layout, compact
 //   node run.mjs --headed              # real windows instead of headless
 //   node run.mjs --json=report/run.json
 //
@@ -13,7 +13,7 @@
 import { chromium, firefox, webkit } from 'playwright';
 import fs from 'node:fs';
 import path from 'node:path';
-import { RECORDER, analyzeTrajectory, notchGestures, pageState, playWheel, printTable, sleep, startRecording, startServer, stopRecording, summarizeWheelLog, trackpadGesture, verdict } from './lib.mjs';
+import { RECORDER, analyzeTrajectory, notchGestures, pageState, playWheel, printTable, sleep, startRecording, startServer, stopRecording, summarizeWheelLog, trackpadGesture, trackpadSequence, verdict } from './lib.mjs';
 
 const args = process.argv.slice(2);
 const BROWSERS = { chromium, firefox, webkit };
@@ -216,6 +216,31 @@ const desktopScenarios = (browserName) => {
     { group: 'trackpad', name: 'strong flick (~4 viewports of delta)', from: 1, expect: [1, 1], act: wheel(trackpadGesture('strong')) },
     { group: 'trackpad', name: 'normal flick up, from scene 5', from: 5, expect: [-1, -1], act: wheel(trackpadGesture('normal', -1)) },
     { group: 'trackpad', name: 'strong flick up, from scene 5', from: 5, expect: [-1, -1], act: wheel(trackpadGesture('strong', -1)) },
+    { group: 'trackpad', name: 'macBook flick (3s tail of half-pixels)', from: 1, expect: [1, 1], act: wheel(trackpadGesture('mac')) },
+    { group: 'trackpad', name: 'slow lift-off, inertia faster than the finger', from: 1, expect: [1, 1], act: wheel(trackpadGesture('lateLift')) },
+    { group: 'trackpad', name: 'slow deliberate drag (no inertia)', from: 1, expect: [1, 1], act: wheel(trackpadGesture('drag')) },
+    // flicks in a row, the next one starting inside the previous momentum:
+    // one scene per flick, whatever the pace
+    { group: 'sequence', name: '3 normal flicks @600ms', from: 1, expect: [3, 3], multi: true, act: wheel(trackpadSequence(['normal', 'normal', 'normal'], 600)) },
+    { group: 'sequence', name: '3 normal flicks @1000ms', from: 1, expect: [3, 3], multi: true, act: wheel(trackpadSequence(['normal', 'normal', 'normal'], 1000)) },
+    { group: 'sequence', name: '4 macBook flicks @700ms', from: 1, expect: [4, 4], multi: true, act: wheel(trackpadSequence(['mac', 'mac', 'mac', 'mac'], 700)) },
+    { group: 'sequence', name: 'strong then gentle @500ms', from: 1, expect: [2, 2], multi: true, act: wheel(trackpadSequence(['strong', 'gentle'], 500)) },
+    { group: 'sequence', name: 'gentle then normal @400ms', from: 1, expect: [2, 2], multi: true, act: wheel(trackpadSequence(['gentle', 'normal'], 400)) },
+    { group: 'sequence', name: 'down, down, up @800ms (reversal inside momentum)', from: 3, expect: [1, 1], multi: true, act: wheel(trackpadSequence(['normal', 'normal', 'normal'], 800, [1, 1, -1])) },
+    { group: 'sequence', name: '5 notches @600ms (a pause between each)', from: 1, expect: [5, 5], multi: true, act: wheel(notches(5, 600)) },
+    // a short window (laptop screen minus the browser chrome and the dock):
+    // compact layout, scenes are `overflow-y: auto` even where nothing overflows
+    { group: 'compact', name: '1 notch, 1440x700', viewport: { width: 1440, height: 700 }, from: 1, expect: [1, 1], act: wheel(notches(1, 0)) },
+    { group: 'compact', name: 'macBook flick, 1440x700', viewport: { width: 1440, height: 700 }, from: 1, expect: [1, 1], act: wheel(trackpadGesture('mac')) },
+    { group: 'compact', name: '3 normal flicks @600ms, 1440x700', viewport: { width: 1440, height: 700 }, from: 1, expect: [3, 3], multi: true, act: wheel(trackpadSequence(['normal', 'normal', 'normal'], 600)) },
+    { group: 'compact', name: 'ArrowDown, 1440x700', viewport: { width: 1440, height: 700 }, from: 1, expect: [1, 1], act: key('ArrowDown') },
+    // 1366x657: scenes 4-6 overflow and scroll inside first. Chromium latches the
+    // notch to the scene and drops what does not fit (1 notch = inner scroll
+    // only); Firefox and WebKit hand the rest of the notch to the page, and
+    // the settle takes it on to the next scene — either is fine, nothing in between.
+    { group: 'compact', name: '1 notch at scene 4, 1366x657 (inner scroll first)', viewport: { width: 1366, height: 657 }, from: 4, expect: [0, 1], multi: true, act: wheel(notches(1, 0)) },
+    { group: 'compact', name: 'normal flick at scene 4, 1366x657', viewport: { width: 1366, height: 657 }, from: 4, expect: [0, 1], multi: true, act: wheel(trackpadGesture('normal')) },
+    { group: 'compact', name: '3 notches @600ms at scene 4, 1366x657', viewport: { width: 1366, height: 657 }, from: 4, expect: [1, 3], multi: true, act: wheel(notches(3, 600)) },
     { group: 'key', name: 'ArrowDown', from: 2, expect: [1, 1], act: key('ArrowDown') },
     { group: 'key', name: 'ArrowUp', from: 4, expect: [-1, -1], act: key('ArrowUp') },
     { group: 'key', name: 'PageDown', from: 2, expect: [1, 1], act: key('PageDown') },
@@ -297,7 +322,7 @@ for (const [browserName, type] of Object.entries(BROWSERS)) {
   const viewport = { width: 1440, height: 900 };
   const scenarios = desktopScenarios(browserName);
   for (const sc of scenarios) {
-    const r = await runScenario(browser, browserName, viewport, sc);
+    const r = await runScenario(browser, browserName, sc.viewport ?? viewport, sc);
     browserReport.desktop.push(r);
   }
   libPrint(browserReport.desktop);

@@ -1,8 +1,9 @@
 // Scroll behaviour under REAL OS input (macOS only): a headed browser window
 // receives genuine scroll-wheel / trackpad events posted by real_input.py
-// (gesture phases and momentum included), while the page is observed through
-// Playwright. Use it to confirm what run.mjs (synthetic wheel events without
-// phases) reports, and to see how each engine snaps natively.
+// (gesture phases and momentum included, flicks in a row included), while the
+// page is observed through Playwright. Use it to confirm what run.mjs
+// (synthetic wheel events without phases) reports, and to see how each engine
+// snaps natively.
 //
 //   node real-input.mjs chromium firefox webkit
 //
@@ -105,7 +106,14 @@ for (const [name, type] of Object.entries(BROWSERS)) {
       ['trackpad: gentle', 1, ['trackpad', 'gentle', 1]],
       ['trackpad: normal flick', 1, ['trackpad', 'normal', 1]],
       ['trackpad: strong flick', 1, ['trackpad', 'strong', 1]],
-      ['trackpad: normal flick up', 4, ['trackpad', 'normal', -1]]
+      ['trackpad: normal flick up', 4, ['trackpad', 'normal', -1]],
+      ['trackpad: macBook flick (2.5s tail)', 1, ['trackpad', 'mac', 1]],
+      ['trackpad: slow lift-off', 1, ['trackpad', 'lateLift', 1]],
+      ['trackpad: slow drag, no inertia', 1, ['trackpad', 'drag', 1]],
+      // one scene per flick, though the next one starts inside the previous momentum
+      ['trackpad: 3 flicks @600ms', 1, ['sequence', 'normal,normal,normal', '1,1,1', 600]],
+      ['trackpad: 3 macBook flicks @700ms', 1, ['sequence', 'mac,mac,mac', '1,1,1', 700]],
+      ['trackpad: flick, flick up @800ms', 3, ['sequence', 'normal,normal', '1,-1', 800]]
     ];
     for (const [caseName, from, args] of cases) {
       await page.evaluate(s => window.scrollTo({ top: (s - 1) * window.innerHeight, behavior: 'instant' }), from);
